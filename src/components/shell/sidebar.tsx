@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Box, ChevronLeft, LayoutDashboard, Layers3, LifeBuoy, PanelLeftClose, Settings,
+  Box, ChevronLeft, LayoutDashboard, Layers3, LifeBuoy, PanelLeftClose, Play, Settings,
 } from "lucide-react";
 import { workspaces, findWorkspace, projectPath } from "@/lib/workspaces";
 import type { Project } from "@/lib/project";
@@ -26,6 +26,7 @@ export function Sidebar({ projects, activeProject, onNavigate }: SidebarProps) {
     { label: "Projects", href: "/projects", icon: LayoutDashboard, active: pathname === "/projects" || pathname.startsWith("/projects/") },
     { label: "Templates", href: "/templates", icon: Box, active: pathname === "/templates" },
     { label: "Library", href: "/library", icon: Layers3, active: pathname === "/library" },
+    { label: "Video", href: "/video", icon: Play, active: pathname === "/video" },
   ];
 
   return (

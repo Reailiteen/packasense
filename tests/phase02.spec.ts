@@ -84,8 +84,9 @@ test("saves and restores a partially completed brief across reload", async ({ pa
   await expect(page).toHaveURL(/\/projects\/new\?draft=/);
   await expect(page.getByText("Draft saved locally.")).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("textbox", { name: "Project name" })).toHaveValue("Create laptop packaging");
   await expect(page.locator(".journey-stage").first().getByRole("textbox", { name: "Duration" })).toHaveValue("3 days");
+  await page.getByRole("navigation", { name: "Project setup stages" }).getByRole("button", { name: "Define" }).click();
+  await expect(page.getByRole("textbox", { name: "Project name" })).toHaveValue("Create laptop packaging");
   await expect(page.getByRole("button", { name: "Save Draft" })).toBeVisible();
 });
 
@@ -111,4 +112,15 @@ test("keeps the creation workspace usable across desktop, tablet, and phone widt
     }
   }
   expect(errors).toEqual([]);
+});
+
+test("shows a playable local video from the new video route", async ({ page }) => {
+  await page.goto("/video");
+  await expect(page.getByRole("heading", { name: "Video", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Video" })).toHaveAttribute("aria-current", "page");
+  const player = page.getByLabel("Sample video of flowers");
+  await expect(player).toHaveAttribute("controls", "");
+  await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
+  expect(await player.evaluate((element) => (element as HTMLVideoElement).duration)).toBeGreaterThan(0);
+  await expect(player.locator("source")).toHaveAttribute("src", "/videos/flower-sample.mp4");
 });

@@ -117,7 +117,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             : (
               <div className="top-crumb">
                 <span className="crumb-chevron">›</span>
-                <strong>{pathname.startsWith("/templates") ? "Templates" : pathname.startsWith("/library") ? "Library" : pathname === "/settings" ? "Settings" : pathname === "/help" ? "Help centre" : pathname === "/workspaces" ? "Workspaces" : pathname === "/projects/new" ? "New project" : "Projects"}</strong>
+                <strong>{pathname.startsWith("/templates") ? "Templates" : pathname.startsWith("/library") ? "Library" : pathname === "/video" ? "Video" : pathname === "/settings" ? "Settings" : pathname === "/help" ? "Help centre" : pathname === "/workspaces" ? "Workspaces" : pathname === "/projects/new" ? "New project" : "Projects"}</strong>
               </div>
             )}
         </div>

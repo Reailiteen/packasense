@@ -66,7 +66,7 @@ test("creates a project from a template with an independent versioned draft", as
 test("validates complete imports and creates a draft only after submission", async ({ page }) => {
   await page.getByRole("link", { name: "New project" }).click();
   await expect(page.getByRole("heading", { name: "Start a Packaging Project" })).toBeVisible();
-  await page.getByRole("button", { name: /Import project/ }).click();
+  await page.getByRole("button", { name: /Import brief/ }).click();
   const upload = page.getByLabel("Choose a version 1 PackaSense JSON file");
 
   await upload.setInputFiles({
@@ -78,7 +78,7 @@ test("validates complete imports and creates a draft only after submission", asy
     })),
   });
   await expect(page.getByRole("alert")).toContainText("version 1");
-  await expect(page.getByRole("dialog", { name: "Import project setup" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Import project brief" })).toBeVisible();
 
   await upload.setInputFiles({
     name: "project-v1.json",
@@ -96,7 +96,7 @@ test("validates complete imports and creates a draft only after submission", asy
     })),
   });
   await expect(page.getByRole("textbox", { name: /Project name/ })).toHaveValue("Verified data import");
-  await expect(page.getByRole("dialog", { name: "Import project setup" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Import project brief" })).toHaveCount(0);
   await page.getByRole("button", { name: /Create project/ }).click();
   await expect(page.locator(".workspace-crumb")).toContainText("Verified data import");
   await expect(page.getByRole("combobox", { name: "Select revision" })).toContainText("v1.0");
