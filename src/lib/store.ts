@@ -1,0 +1,532 @@
+"use client";
+
+import { create } from "zustand";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import {
+  cloneProject, defaultJourney, emptyProduct, emptyProjectBudget, entityId, emptyRecords,
+  latestRevision, normalizeTags, projectSetupSchema, rebaseCreationDraft,
+  type CurrentStatus, type Project, type ProjectActivity, type ProjectId,
+  type ProjectCreationDraft, type ProjectSetup, type Revision,
+} from "@/lib/project";
+import { seededActivity, seededProjects } from "@/lib/seed";
+import { findTemplate } from "@/lib/templates";
+
+export type ViewportPreferences = {
+  zoom: number;
+  projection: "perspective" | "orthographic";
+  showGrid: boolean;
+};
+
+export type ProjectWorkspacePreferences = {
+  selectedComponents: Record<ProjectId, string | null>;
+  analyticalLayers: Record<ProjectId, string[]>;
+  viewport: Record<ProjectId, ViewportPreferences>;
+};
+
+export type AppPreferences = ProjectWorkspacePreferences & {
+  railCollapsed: boolean;
+  galleryView: "grid" | "list";
+  revisionSelections: Record<ProjectId, Revision["id"]>;
+};
+
+type ProjectStore = {
+  projects: Project[];
+  activity: ProjectActivity[];
+  creationDrafts: ProjectCreationDraft[];
+  preferences: AppPreferences;
+  searchQuery: string;
+  hydrated: boolean;
+  rehydrate: () => Promise<void>;
+  setHydrated: (value: boolean) => void;
+  setSearchQuery: (query: string) => void;
+  setGalleryView: (view: "grid" | "list") => void;
+  toggleRail: () => void;
+  selectRevision: (projectId: ProjectId, revision: Revision) => void;
+  createProject: (setup: ProjectSetup, templateId?: string, action?: "created" | "imported") => ProjectId;
+  createProjectFromBrief: (draft: ProjectCreationDraft) => ProjectId;
+  saveCreationDraft: (draft: ProjectCreationDraft) => ProjectCreationDraft;
+  deleteCreationDraft: (id: ProjectId) => void;
+  updateProject: (id: ProjectId, setup: ProjectSetup) => void;
+  createRevision: (id: ProjectId) => Revision | undefined;
+  renameProject: (id: ProjectId, name: string) => void;
+  duplicateProject: (id: ProjectId) => ProjectId | undefined;
+  archiveProject: (id: ProjectId) => void;
+  restoreProject: (id: ProjectId) => void;
+  deleteProject: (id: ProjectId) => void;
+  resetToSeed: () => void;
+};
+
+function uniqueProjectId(name: string): ProjectId {
+  const normalized = name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const slug = normalized
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 42) || "project";
+  return slug + "-" + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+}
+
+function withActivity(
+  current: ProjectStore,
+  project: Project,
+  type: ProjectActivity["type"],
+  at = new Date().toISOString(),
+): { project: Project; activity: ProjectActivity[] } {
+  const activity: ProjectActivity = {
+    id: entityId(project.id, "activity", crypto.randomUUID()),
+    projectId: project.id,
+    projectName: project.name,
+    type,
+    at,
+  };
+  const updated: Project = { ...project, updatedAt: at, activity: [activity, ...project.activity].slice(0, 20) };
+  return {
+    project: updated,
+    activity: [activity, ...current.activity].slice(0, 40),
+  };
+}
+
+function recordActivity(
+  current: ProjectStore,
+  project: Project,
+  type: ProjectActivity["type"],
+  at?: string,
+): Pick<ProjectStore, "projects" | "activity"> {
+  const result = withActivity(current, project, type, at);
+  return {
+    projects: current.projects.map((item) => item.id === project.id ? result.project : item),
+    activity: result.activity,
+  };
+}
+
+const defaultPreferences = (): AppPreferences => ({
+  railCollapsed: false,
+  galleryView: "grid",
+  revisionSelections: {},
+  selectedComponents: {},
+  analyticalLayers: {},
+  viewport: {},
+});
+
+const serverStorage: StateStorage = {
+  getItem: () => null,
+  setItem: () => undefined,
+  removeItem: () => undefined,
+};
+
+function initialState() {
+  return {
+    projects: seededProjects.map((project) => structuredClone(project)),
+    activity: seededActivity.map((activity) => structuredClone(activity)),
+    creationDrafts: [],
+    preferences: defaultPreferences(),
+    searchQuery: "",
+    hydrated: false,
+  };
+}
+
+function upgradeProject(value: Project): Project {
+  const project = value as Project & Partial<Project>;
+  const product = project.product ?? { id: entityId(project.id, "product", "primary"), name: project.name };
+  const fallbackProduct = {
+    ...emptyProduct(project.id, "primary", product.name),
+    id: product.id,
+    category: project.category ?? "",
+    image: project.preview?.src ?? null,
+  };
+  return {
+    ...emptyRecords(),
+    ...project,
+    product,
+    mode: project.mode ?? "improve",
+    products: Array.isArray(project.products) ? project.products : [fallbackProduct],
+    compatibilityRules: Array.isArray(project.compatibilityRules) ? project.compatibilityRules : [],
+    discoveredMaterial: project.discoveredMaterial ?? null,
+    journey: Array.isArray(project.journey) ? project.journey : defaultJourney(project.id),
+    budget: project.budget ?? emptyProjectBudget(),
+    assumptions: Array.isArray(project.assumptions) ? project.assumptions : [],
+    evidenceGaps: Array.isArray(project.evidenceGaps) ? project.evidenceGaps : [],
+  };
+}
+
+function projectFromCreationDraft(draft: ProjectCreationDraft, id: ProjectId): Project {
+  const scoped = rebaseCreationDraft(draft, id);
+  const projectName = scoped.name.trim();
+  const primary = scoped.products[0];
+  const materialName = scoped.discoveredMaterial?.name ?? "";
+  const productName = primary?.name ?? (materialName || projectName);
+  const missingDimension = scoped.products.some((product) =>
+    product.dimensions.length === null || product.dimensions.width === null || product.dimensions.height === null,
+  );
+  const missingWeight = scoped.products.some((product) => product.dimensions.weightGrams === null);
+  const evidenceGaps: Project["evidenceGaps"] = [];
+  const addGap = (key: string, name: string, detail: string, priority: "critical" | "recommended" | "optional") => {
+    evidenceGaps.push({ id: entityId(id, "evidence-gap", key), name, detail, priority, status: "open" });
+  };
+  if (missingDimension) addGap("product-dimensions", "Product dimensions", "Measured product dimensions have not been provided for every product.", "recommended");
+  if (missingWeight) addGap("product-weight", "Product weight", "Measured product weight is still needed to refine the protection brief.", "recommended");
+  if (scoped.requirements.length === 0) addGap("initial-requirements", "Initial engineering requirements", "No engineering requirements have been selected; confirm protection and handling needs before concept review.", "recommended");
+  if (scoped.requirements.some((requirement) => requirement.priority === "unknown")) addGap("requirement-importance", "Requirement importance", "One or more selected requirements have unknown importance and need customer review.", "recommended");
+  if (scoped.journey.some((stage) => stage.transportation === "unknown" || stage.unknownFields.length > 0 || !stage.duration)) addGap("journey-characterization", "Journey conditions", "One or more journey stages still need duration, handling, transportation, or environmental information.", "recommended");
+  if (scoped.mode === "discover" && scoped.discoveredMaterial) {
+    const unknownProperties = Object.entries(scoped.discoveredMaterial.properties).filter(([, property]) => property.unknown).map(([name]) => name);
+    if (unknownProperties.length) addGap("material-characterization", "Material characterization", "Unknown properties: " + unknownProperties.join(", ") + ". Experimental applications remain unvalidated.", "critical");
+  }
+  addGap("physical-validation", "Physical validation", "No physical test results have been supplied for this new project.", "recommended");
+  const now = new Date().toISOString();
+  const setup = projectSetupSchema.parse({
+    name: projectName,
+    product: productName,
+    category: scoped.category || scoped.discoveredMaterial?.category || "",
+    classification: scoped.classification || "",
+    description: scoped.description || "",
+    tags: normalizeTags(scoped.tags),
+  });
+  const materialAssignments = scoped.components.filter((component) => component.material?.trim()).map((component) => ({
+    id: entityId(id, "material", component.id.slice(component.id.lastIndexOf(":") + 1)),
+    name: component.material!,
+    componentId: component.id,
+    family: component.material!,
+    specification: component.material!,
+    source: component.source,
+    status: "planned" as const,
+    note: "Material listed in the project baseline; properties have not been verified.",
+  }));
+  const revision: Revision = { id: entityId(id, "revision", "v1-0"), label: "v1.0", createdAt: now, note: "Initial engineering brief" };
+  return {
+    ...emptyRecords(),
+    ...setup,
+    id,
+    mode: scoped.mode,
+    product: { id: primary?.id ?? entityId(id, "product", "material-study"), name: productName },
+    products: scoped.products,
+    compatibilityRules: scoped.compatibilityRules,
+    discoveredMaterial: scoped.discoveredMaterial,
+    components: scoped.components,
+    materialAssignments,
+    requirements: scoped.requirements.map((requirement) => ({ ...requirement, status: "planned" as const })),
+    objectives: scoped.objectives.map((objective) => ({ ...objective, status: "planned" as const })),
+    constraints: scoped.constraints,
+    journey: scoped.journey,
+    budget: scoped.budget,
+    assumptions: scoped.assumptions,
+    evidenceGaps,
+    status: "draft",
+    preview: {
+      src: scoped.previewImage ?? primary?.image ?? (scoped.mode === "discover" ? "/images/material-date-palm-fiber.webp" : "/images/blank-kraft.webp"),
+      alt: scoped.mode === "discover" ? "Illustrative material sample for an experimental packaging study" : "Product reference image for " + productName,
+      position: "50% 50%",
+    },
+    createdAt: now,
+    updatedAt: now,
+    revisions: [revision],
+    activity: [],
+  };
+}
+
+function resetPayload() {
+  return {
+    ...initialState(),
+    hydrated: true,
+  };
+}
+
+export const useProjectStore = create<ProjectStore>()(
+  persist(
+    (set, get) => ({
+      ...initialState(),
+      setHydrated: (value) => set({ hydrated: value }),
+      rehydrate: async () => {
+        if (useProjectStore.persist.hasHydrated()) {
+          set({ hydrated: true });
+          return;
+        }
+        try {
+          await useProjectStore.persist.rehydrate();
+        } finally {
+          set({ hydrated: true });
+        }
+      },
+      setSearchQuery: (query) => set({ searchQuery: query }),
+      setGalleryView: (view) => set((state) => ({ preferences: { ...state.preferences, galleryView: view } })),
+      toggleRail: () => set((state) => ({ preferences: { ...state.preferences, railCollapsed: !state.preferences.railCollapsed } })),
+      selectRevision: (projectId, revision) => set((state) => ({
+        preferences: {
+          ...state.preferences,
+          revisionSelections: { ...state.preferences.revisionSelections, [projectId]: revision.id },
+        },
+        projects: state.projects.map((project) => project.id === projectId
+          ? {
+              ...project,
+              revisions: project.revisions.some((item) => item.id === revision.id)
+                ? project.revisions
+                : [...project.revisions, revision],
+            }
+          : project),
+      })),
+      createProject: (rawSetup, templateId, action = "created") => {
+        const setup = projectSetupSchema.parse({ ...rawSetup, tags: normalizeTags(rawSetup.tags) });
+        const template = findTemplate(templateId);
+        const id = uniqueProjectId(setup.name);
+        const now = new Date().toISOString();
+        const revision: Revision = {
+          id: entityId(id, "revision", "v1-0"),
+          label: "v1.0",
+          createdAt: now,
+          note: "Initial project",
+        };
+        const project: Project = {
+          ...emptyRecords(),
+          id,
+          name: setup.name,
+          product: { id: entityId(id, "product", "primary"), name: setup.product || setup.name },
+          mode: "create",
+          products: [{
+            ...emptyProduct(id, "primary", setup.product || setup.name),
+            category: setup.category,
+            image: template?.image.src ?? null,
+          }],
+          compatibilityRules: [],
+          discoveredMaterial: null,
+          journey: defaultJourney(id),
+          budget: emptyProjectBudget(),
+          assumptions: [],
+          evidenceGaps: [],
+          category: setup.category,
+          classification: setup.classification,
+          description: setup.description,
+          tags: setup.tags,
+          status: "draft",
+          preview: template?.image ?? {
+            src: "/images/blank-kraft.webp",
+            alt: "Open uncoated kraft shipper, a reusable concept image for this new packaging project",
+            position: "50% 50%",
+          },
+          createdAt: now,
+          updatedAt: now,
+          revisions: [revision],
+          activity: [],
+        };
+        set((state) => {
+          const updated = withActivity(state, project, action);
+          return {
+            projects: [updated.project, ...state.projects],
+            activity: updated.activity,
+            preferences: {
+              ...state.preferences,
+              revisionSelections: { ...state.preferences.revisionSelections, [id]: revision.id },
+            },
+          };
+        });
+        return id;
+      },
+      createProjectFromBrief: (draft) => {
+        if (!draft.name.trim()) throw new Error("Enter a project name before creating the project.");
+        if (draft.mode === "discover" && !draft.discoveredMaterial?.name.trim()) throw new Error("Enter a material name before creating a Discover project.");
+        if (draft.mode !== "discover" && (draft.products.length === 0 || draft.products.some((product) => !product.name.trim()))) throw new Error("Name or remove each product before creating the project.");
+        if (draft.mode === "improve" && draft.components.length === 0) throw new Error("Add an existing packaging component before creating an Improve project.");
+        const occupied = get().projects.some((project) => project.id === draft.id);
+        const id = draft.id !== "new-project" && !occupied ? draft.id : uniqueProjectId(draft.name || "packaging-project");
+        const project = projectFromCreationDraft(draft, id);
+        set((state) => {
+          const updated = withActivity(state, project, "created");
+          return {
+            projects: [updated.project, ...state.projects],
+            activity: updated.activity,
+            creationDrafts: state.creationDrafts.filter((item) => item.id !== draft.id),
+            preferences: {
+              ...state.preferences,
+              revisionSelections: { ...state.preferences.revisionSelections, [id]: project.revisions[0].id },
+            },
+          };
+        });
+        return id;
+      },
+      saveCreationDraft: (draft) => {
+        let saved = draft;
+        const occupied = get().projects.some((project) => project.id === draft.id);
+        if (draft.id === "new-project" || occupied) {
+          saved = rebaseCreationDraft(draft, uniqueProjectId(draft.name || "untitled-project"));
+        }
+        saved = { ...saved, updatedAt: new Date().toISOString() };
+        set((state) => ({
+          creationDrafts: [saved, ...state.creationDrafts.filter((item) => item.id !== saved.id)],
+        }));
+        return saved;
+      },
+      deleteCreationDraft: (id) => set((state) => ({
+        creationDrafts: state.creationDrafts.filter((draft) => draft.id !== id),
+      })),
+      renameProject: (id, name) => {
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        const current = get();
+        const project = current.projects.find((item) => item.id === id);
+        if (!project || project.name === trimmed) return;
+        const renamed: Project = {
+          ...project,
+          name: trimmed,
+          product: project.product.name === project.name ? { ...project.product, name: trimmed } : project.product,
+        };
+        set((state) => recordActivity(state, renamed, "renamed"));
+      },
+      updateProject: (id, rawSetup) => {
+        const setup = projectSetupSchema.parse({ ...rawSetup, tags: normalizeTags(rawSetup.tags) });
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          if (!project) return state;
+          const nameBeforeEdit = project.name;
+          const updated: Project = {
+            ...project,
+            ...setup,
+            product: {
+              ...project.product,
+              name: project.product.name === nameBeforeEdit || project.product.name === project.name
+                ? (setup.product || setup.name)
+                : (setup.product || project.product.name),
+            },
+          };
+          return recordActivity(state, updated, "updated");
+        });
+      },
+      createRevision: (id) => {
+        let created: Revision | undefined;
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          if (!project) return state;
+          const current = latestRevision(project);
+          const currentLabel = /^v(\d+)\.(\d+)$/.exec(current.label);
+          const nextLabel = currentLabel
+            ? `v${currentLabel[1]}.${Number(currentLabel[2]) + 1}`
+            : `v1.${project.revisions.length}`;
+          created = {
+            id: entityId(id, "revision", crypto.randomUUID()),
+            label: nextLabel,
+            createdAt: new Date().toISOString(),
+            note: "New project revision",
+          };
+          const updated = {
+            ...project,
+            revisions: [...project.revisions, created] as [Revision, ...Revision[]],
+          };
+          const activity = recordActivity(state, updated, "revised");
+          return {
+            ...activity,
+            preferences: {
+              ...state.preferences,
+              revisionSelections: { ...state.preferences.revisionSelections, [id]: created.id },
+            },
+          };
+        });
+        return created;
+      },
+      duplicateProject: (id) => {
+        const current = get();
+        const source = current.projects.find((project) => project.id === id);
+        if (!source) return;
+        const duplicate = cloneProject(source, uniqueProjectId(source.name));
+        duplicate.name = source.name + " copy";
+        duplicate.product = {
+          ...duplicate.product,
+          name: source.product.name === source.name ? duplicate.name : source.product.name,
+        };
+        duplicate.status = "draft";
+        duplicate.previousStatus = undefined;
+        duplicate.createdAt = new Date().toISOString();
+        duplicate.updatedAt = duplicate.createdAt;
+        duplicate.activity = [];
+        set((state) => {
+          const updated = withActivity(state, duplicate, "duplicated");
+          return {
+            projects: [updated.project, ...state.projects],
+            activity: updated.activity,
+            preferences: {
+              ...state.preferences,
+              revisionSelections: { ...state.preferences.revisionSelections, [duplicate.id]: latestRevision(duplicate).id },
+            },
+          };
+        });
+        return duplicate.id;
+      },
+      archiveProject: (id) => set((state) => {
+        const project = state.projects.find((item) => item.id === id);
+        if (!project || project.status === "archived") return state;
+        const archived: Project = { ...project, status: "archived", previousStatus: project.status as CurrentStatus };
+        return recordActivity(state, archived, "archived");
+      }),
+      restoreProject: (id) => set((state) => {
+        const project = state.projects.find((item) => item.id === id);
+        if (!project || project.status !== "archived") return state;
+        const { previousStatus, ...restored } = project;
+        return recordActivity(state, {
+          ...restored,
+          status: previousStatus ?? "in-progress",
+        } as Project, "restored");
+      }),
+      deleteProject: (id) => set((state) => {
+        const project = state.projects.find((item) => item.id === id);
+        if (!project) return state;
+        const activity: ProjectActivity = {
+          id: entityId(project.id, "activity", crypto.randomUUID()),
+          projectId: project.id,
+          projectName: project.name,
+          type: "deleted",
+          at: new Date().toISOString(),
+        };
+        const withoutProject = <Value,>(values: Record<ProjectId, Value>) =>
+          Object.fromEntries(Object.entries(values).filter(([key]) => key !== id)) as Record<ProjectId, Value>;
+        const revisionSelections = withoutProject(state.preferences.revisionSelections);
+        const selectedComponents = withoutProject(state.preferences.selectedComponents);
+        const analyticalLayers = withoutProject(state.preferences.analyticalLayers);
+        const viewport = withoutProject(state.preferences.viewport);
+        return {
+          projects: state.projects.filter((item) => item.id !== id),
+          activity: [activity, ...state.activity].slice(0, 40),
+          creationDrafts: state.creationDrafts.filter((draft) => draft.id !== id),
+          preferences: { ...state.preferences, revisionSelections, selectedComponents, analyticalLayers, viewport },
+        };
+      }),
+      resetToSeed: () => set(resetPayload()),
+    }),
+    {
+      name: "packasense:projects",
+      version: 2,
+      skipHydration: true,
+      storage: createJSONStorage(() => typeof window === "undefined" ? serverStorage : window.localStorage),
+      migrate: (persisted, version) => {
+        const saved = persisted as Partial<ProjectStore> | undefined;
+        if (!saved || version >= 2) return saved ?? {};
+        return {
+          projects: Array.isArray(saved.projects) ? saved.projects.map(upgradeProject) : [],
+          activity: Array.isArray(saved.activity) ? saved.activity : [],
+          creationDrafts: [],
+          preferences: saved.preferences,
+        };
+      },
+      partialize: (state) => ({
+        projects: state.projects,
+        activity: state.activity,
+        creationDrafts: state.creationDrafts,
+        preferences: state.preferences,
+      }),
+      merge: (persisted, current) => {
+        if (!persisted || typeof persisted !== "object") return { ...current, hydrated: true };
+        const saved = persisted as Partial<Pick<ProjectStore, "projects" | "activity" | "creationDrafts" | "preferences">>;
+        return {
+          ...current,
+          projects: Array.isArray(saved.projects) ? saved.projects.map(upgradeProject) : current.projects,
+          activity: Array.isArray(saved.activity) ? saved.activity : current.activity,
+          creationDrafts: Array.isArray(saved.creationDrafts) ? saved.creationDrafts : current.creationDrafts,
+          preferences: {
+            ...current.preferences,
+            ...(saved.preferences ?? {}),
+          },
+          hydrated: true,
+        };
+      },
+      onRehydrateStorage: () => (state, error) => {
+        if (error) console.error("PackaSense could not restore locally saved projects.", error);
+        state?.setHydrated(true);
+      },
+    },
+  ),
+);
