@@ -114,13 +114,27 @@ test("keeps the creation workspace usable across desktop, tablet, and phone widt
   expect(errors).toEqual([]);
 });
 
-test("shows a playable local video from the new video route", async ({ page }) => {
+test("plays the PackaSense product pitch on the video route", async ({ page }) => {
   await page.goto("/video");
   await expect(page.getByRole("heading", { name: "Video", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Video" })).toHaveAttribute("aria-current", "page");
-  const player = page.getByLabel("Sample video of flowers");
+  const player = page.getByRole("region", { name: "PackaSense product pitch" }).locator("video");
+  await expect(player).toHaveAccessibleName("PackaSense product pitch");
   await expect(player).toHaveAttribute("controls", "");
+  await expect(player.locator("source")).toHaveAttribute("src", "/videos/PackaSense_2_Minute_Pitch.mp4");
   await expect.poll(() => player.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThan(0);
-  expect(await player.evaluate((element) => (element as HTMLVideoElement).duration)).toBeGreaterThan(0);
-  await expect(player.locator("source")).toHaveAttribute("src", "/videos/flower-sample.mp4");
+  expect(await player.evaluate((element: HTMLVideoElement) => ({
+    duration: element.duration,
+    width: element.videoWidth,
+    height: element.videoHeight,
+  }))).toEqual({ duration: 118, width: 1920, height: 1080 });
+  await player.evaluate(async (element: HTMLVideoElement) => {
+    element.muted = true;
+    element.currentTime = 80;
+    await element.play();
+  });
+  await expect.poll(() => player.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(80);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const playerBox = await player.boundingBox();
+  expect(playerBox!.width / playerBox!.height).toBeCloseTo(16 / 9);
 });
