@@ -1,0 +1,10 @@
+[
+  {"start":0,"end":12,"cues":["How much packaging does a product actually need?","Businesses often face an uncertain choice:","use more material than necessary,","or risk damage, waste and dissatisfied customers."]},
+  {"start":12,"end":24,"cues":["In Qatar, circular economy consultations identified","a lack of suitable alternatives and economic barriers","to reducing plastic waste.","Businesses need alternatives they can trust."]},
+  {"start":24,"end":39,"cues":["Meet PackaSense: an intelligent engineering platform","connecting physical packaging with living digital twins.","Create new packaging, improve existing designs,","or discover applications for alternative materials."]},
+  {"start":39,"end":53,"cues":["Sense begins with reusable, modular hardware.","It would measure real-world conditions, including shock,","vibration, temperature and humidity,","helping engineers understand what packaging actually experiences throughout its journey."]},
+  {"start":53,"end":73,"cues":["The digital twin combines these measurements with physics models,","material properties and customer feedback.","AI helps identify failure risks,","prioritize useful tests within budget,","and evaluate competing engineering solutions."]},
+  {"start":73,"end":89,"cues":["PackaSense then recommends adaptations: lighter structures,","alternative materials, reusable configurations and improved usability.","Businesses compare benefits and trade-offs","before physically validating the most promising design."]},
+  {"start":89,"end":103,"cues":["The result is circularity by design:","less unnecessary material, packaging engineered for longer use,","and alternatives evaluated against real protection requirements.","Better environmental outcomes can also mean lower costs."]},
+  {"start":103,"end":116,"cues":["Our team combines product strategy, AI research,","materials and simulation experience, and hardware engineering.","In Round Two, we'll build a reusable sensor,","calibrate a digital twin, and physically compare two packaging designs."]}
+]

@@ -6,10 +6,21 @@ import {
   cloneProject, defaultJourney, emptyProduct, emptyProjectBudget, entityId, emptyRecords,
   latestRevision, normalizeTags, projectSetupSchema, rebaseCreationDraft,
   type CurrentStatus, type Project, type ProjectActivity, type ProjectId,
-  type ProjectCreationDraft, type ProjectSetup, type Revision,
+  type ProjectCreationDraft, type ProjectSetup, type Revision, type Validation, type ValidationResult,
 } from "@/lib/project";
+import {
+  ensureTwinProjectData,
+  forkTwinSnapshot,
+  makeTwinChange,
+  markAffectedEvidenceStale,
+  snapshotChangedComponentIds,
+  resolveTwinSnapshot,
+  validationInputs,
+  type TwinSnapshot,
+} from "@/lib/digital-twin";
 import { seededActivity, seededProjects } from "@/lib/seed";
 import { findTemplate } from "@/lib/templates";
+import { copyCartonCase } from "@/lib/carton-case";
 
 export type ViewportPreferences = {
   zoom: number;
@@ -33,6 +44,7 @@ type ProjectStore = {
   projects: Project[];
   activity: ProjectActivity[];
   creationDrafts: ProjectCreationDraft[];
+  anatomyDrafts: Record<string, TwinSnapshot>;
   preferences: AppPreferences;
   searchQuery: string;
   hydrated: boolean;
@@ -44,10 +56,17 @@ type ProjectStore = {
   selectRevision: (projectId: ProjectId, revision: Revision) => void;
   createProject: (setup: ProjectSetup, templateId?: string, action?: "created" | "imported") => ProjectId;
   createProjectFromBrief: (draft: ProjectCreationDraft) => ProjectId;
+  saveCartonCase: (cutoutMm: number) => ProjectId;
   saveCreationDraft: (draft: ProjectCreationDraft) => ProjectCreationDraft;
   deleteCreationDraft: (id: ProjectId) => void;
   updateProject: (id: ProjectId, setup: ProjectSetup) => void;
-  createRevision: (id: ProjectId) => Revision | undefined;
+  createRevision: (id: ProjectId, sourceRevisionId?: string) => Revision | undefined;
+  saveDigitalTwinSnapshot: (id: ProjectId, snapshot: TwinSnapshot) => boolean;
+  planValidation: (id: ProjectId, input: { name: string; revisionId: Revision["id"]; componentId?: string; requirementIds: Validation["requirementIds"]; method: string; successCriterion: string }) => boolean;
+  recordValidationResult: (id: ProjectId, checkId: Validation["id"], input: Pick<ValidationResult, "testedAt" | "outcome" | "observation" | "sourceReference">) => boolean;
+  referenceValidationResult: (id: ProjectId, checkId: Validation["id"], sourceCheckId: Validation["id"], resultId: string) => boolean;
+  setDigitalTwinDraft: (id: ProjectId, revisionId: string, snapshot: TwinSnapshot) => void;
+  discardDigitalTwinDraft: (id: ProjectId, revisionId: string) => void;
   renameProject: (id: ProjectId, name: string) => void;
   duplicateProject: (id: ProjectId) => ProjectId | undefined;
   archiveProject: (id: ProjectId) => void;
@@ -78,7 +97,8 @@ function withActivity(
     type,
     at,
   };
-  const updated: Project = { ...project, updatedAt: at, activity: [activity, ...project.activity].slice(0, 20) };
+  const normalized = ensureTwinProjectData(project);
+  const updated: Project = { ...normalized, updatedAt: at, activity: [activity, ...project.activity].slice(0, 20) };
   return {
     project: updated,
     activity: [activity, ...current.activity].slice(0, 40),
@@ -115,9 +135,10 @@ const serverStorage: StateStorage = {
 
 function initialState() {
   return {
-    projects: seededProjects.map((project) => structuredClone(project)),
+    projects: seededProjects.map((project) => upgradeProject(structuredClone(project))),
     activity: seededActivity.map((activity) => structuredClone(activity)),
     creationDrafts: [],
+    anatomyDrafts: {},
     preferences: defaultPreferences(),
     searchQuery: "",
     hydrated: false,
@@ -133,7 +154,7 @@ function upgradeProject(value: Project): Project {
     category: project.category ?? "",
     image: project.preview?.src ?? null,
   };
-  return {
+  return ensureTwinProjectData({
     ...emptyRecords(),
     ...project,
     product,
@@ -145,7 +166,7 @@ function upgradeProject(value: Project): Project {
     budget: project.budget ?? emptyProjectBudget(),
     assumptions: Array.isArray(project.assumptions) ? project.assumptions : [],
     evidenceGaps: Array.isArray(project.evidenceGaps) ? project.evidenceGaps : [],
-  };
+  });
 }
 
 function projectFromCreationDraft(draft: ProjectCreationDraft, id: ProjectId): Project {
@@ -249,6 +270,20 @@ export const useProjectStore = create<ProjectStore>()(
       setSearchQuery: (query) => set({ searchQuery: query }),
       setGalleryView: (view) => set((state) => ({ preferences: { ...state.preferences, galleryView: view } })),
       toggleRail: () => set((state) => ({ preferences: { ...state.preferences, railCollapsed: !state.preferences.railCollapsed } })),
+      saveCartonCase: (cutoutMm) => {
+        const id = uniqueProjectId("carton-case");
+        const project = copyCartonCase(cutoutMm, id);
+        const before = get();
+        const updated = withActivity(before, project, "created");
+        try {
+          set({ projects: [updated.project, ...before.projects], activity: updated.activity, preferences: { ...before.preferences, revisionSelections: { ...before.preferences.revisionSelections, [id]: project.revisions[1].id } } });
+        } catch (error) {
+          // Zustand updates memory before persistence; restore it if localStorage rejects the write.
+          try { set({ projects: before.projects, activity: before.activity, preferences: before.preferences }); } catch { /* The previous persisted data remains intact. */ }
+          throw error;
+        }
+        return id;
+      },
       selectRevision: (projectId, revision) => set((state) => ({
         preferences: {
           ...state.preferences,
@@ -373,7 +408,7 @@ export const useProjectStore = create<ProjectStore>()(
         const setup = projectSetupSchema.parse({ ...rawSetup, tags: normalizeTags(rawSetup.tags) });
         set((state) => {
           const project = state.projects.find((item) => item.id === id);
-          if (!project) return state;
+          if (!project || project.status === "archived") return state;
           const nameBeforeEdit = project.name;
           const updated: Project = {
             ...project,
@@ -388,11 +423,11 @@ export const useProjectStore = create<ProjectStore>()(
           return recordActivity(state, updated, "updated");
         });
       },
-      createRevision: (id) => {
+      createRevision: (id, requestedSourceRevisionId) => {
         let created: Revision | undefined;
         set((state) => {
           const project = state.projects.find((item) => item.id === id);
-          if (!project) return state;
+          if (!project || project.status === "archived") return state;
           const current = latestRevision(project);
           const currentLabel = /^v(\d+)\.(\d+)$/.exec(current.label);
           const nextLabel = currentLabel
@@ -404,8 +439,15 @@ export const useProjectStore = create<ProjectStore>()(
             createdAt: new Date().toISOString(),
             note: "New project revision",
           };
+          const normalized = ensureTwinProjectData(project);
+          const sourceRevisionId = requestedSourceRevisionId ?? state.preferences.revisionSelections[id] ?? latestRevision(project).id;
+          const sourceSnapshot = normalized.digitalTwin?.snapshots[sourceRevisionId]
+            ?? normalized.digitalTwin?.snapshots[latestRevision(project).id];
+          const snapshots = { ...(normalized.digitalTwin?.snapshots ?? {}) };
+          if (sourceSnapshot) snapshots[created.id] = forkTwinSnapshot(sourceSnapshot, created);
           const updated = {
-            ...project,
+            ...normalized,
+            digitalTwin: { version: 1 as const, snapshots },
             revisions: [...project.revisions, created] as [Revision, ...Revision[]],
           };
           const activity = recordActivity(state, updated, "revised");
@@ -418,6 +460,95 @@ export const useProjectStore = create<ProjectStore>()(
           };
         });
         return created;
+      },
+      setDigitalTwinDraft: (id, revisionId, snapshot) => set((state) => ({
+        anatomyDrafts: { ...state.anatomyDrafts, [`${id}@${revisionId}`]: snapshot },
+      })),
+      discardDigitalTwinDraft: (id, revisionId) => set((state) => {
+        const anatomyDrafts = { ...state.anatomyDrafts };
+        delete anatomyDrafts[`${id}@${revisionId}`];
+        return { anatomyDrafts };
+      }),
+      planValidation: (id, input) => {
+        let saved = false;
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          if (!project || project.status === "archived" || !project.revisions.some((revision) => revision.id === input.revisionId) || !input.name.trim() || !input.method.trim() || !input.successCriterion.trim()) return state;
+          const snapshot = resolveTwinSnapshot(project, input.revisionId);
+          if (input.componentId && !snapshot.components.some((item) => item.id === input.componentId)) return state;
+          if (input.requirementIds.some((requirementId) => !project.requirements.some((item) => item.id === requirementId))) return state;
+          const check: Validation = { id: entityId(id, "validation", crypto.randomUUID()), name: input.name.trim(), revisionId: input.revisionId, source: "project", status: "planned", note: "", requirementIds: input.requirementIds, simulationIds: [], check: { componentId: input.componentId, method: input.method.trim(), successCriterion: input.successCriterion.trim(), results: [] } };
+          saved = true;
+          return recordActivity(state, { ...project, validation: [...project.validation, check] }, "updated");
+        });
+        return saved;
+      },
+      recordValidationResult: (id, checkId, input) => {
+        let saved = false;
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          const check = project?.validation.find((item) => item.id === checkId);
+          if (!project || project.status === "archived" || !check?.check || !project.revisions.some((revision) => revision.id === check.revisionId) || !input.testedAt || !input.observation.trim() || !input.sourceReference.trim() || !["met", "did-not-meet", "inconclusive"].includes(input.outcome)) return state;
+          const snapshot = resolveTwinSnapshot(project, check.revisionId);
+          if (check.check.componentId && !snapshot.components.some((item) => item.id === check.check?.componentId)) return state;
+          const result: ValidationResult = { ...input, observation: input.observation.trim(), sourceReference: input.sourceReference.trim(), id: crypto.randomUUID(), revisionId: check.revisionId, testedInputs: validationInputs(snapshot, project, check.requirementIds, check.check.componentId) };
+          const validation = project.validation.map((item) => item.id === checkId ? { ...item, status: "recorded" as const, check: { ...check.check!, results: [...check.check!.results, result] } } : item);
+          saved = true;
+          return recordActivity(state, { ...project, validation }, "updated");
+        });
+        return saved;
+      },
+      referenceValidationResult: (id, checkId, sourceCheckId, resultId) => {
+        let saved = false;
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          const target = project?.validation.find((item) => item.id === checkId);
+          const source = project?.validation.find((item) => item.id === sourceCheckId);
+          const result = source?.check?.results.find((item) => item.id === resultId);
+          const sourceIndex = project?.revisions.findIndex((revision) => revision.id === result?.revisionId) ?? -1;
+          const targetIndex = project?.revisions.findIndex((revision) => revision.id === target?.revisionId) ?? -1;
+          if (!project || project.status === "archived" || !target?.check || !result || sourceIndex < 0 || targetIndex <= sourceIndex || target.check.priorResults?.some((item) => item.checkId === sourceCheckId && item.resultId === resultId)) return state;
+          const validation = project.validation.map((item) => item.id === checkId ? { ...item, check: { ...target.check!, priorResults: [...(target.check!.priorResults ?? []), { checkId: sourceCheckId, resultId }] } } : item);
+          saved = true;
+          return recordActivity(state, { ...project, validation }, "updated");
+        });
+        return saved;
+      },
+      saveDigitalTwinSnapshot: (id, snapshot) => {
+        let saved = false;
+        set((state) => {
+          const project = state.projects.find((item) => item.id === id);
+          const revision = project?.revisions.find((item) => item.id === snapshot.revisionId);
+          if (!project || !revision || snapshot.projectId !== id || snapshot.revisionKind !== "draft" || project.status === "archived") return state;
+          const normalized = ensureTwinProjectData(project);
+          const previous = normalized.digitalTwin?.snapshots[snapshot.revisionId];
+          if (!previous || previous.revisionKind !== "draft") return state;
+          const changedIds = snapshotChangedComponentIds(previous, snapshot);
+          let nextSnapshot = markAffectedEvidenceStale(snapshot, changedIds);
+          if (changedIds.length && nextSnapshot.history.length <= previous.history.length) {
+            const generated = changedIds.map((componentId) => {
+              const before = previous.components.find((item) => item.id === componentId);
+              const after = nextSnapshot.components.find((item) => item.id === componentId);
+              const kind = !before ? "added" as const : !after ? "removed" as const : "geometry" as const;
+              return makeTwinChange(componentId, kind, "component", before?.name ?? null, after?.name ?? null);
+            });
+            nextSnapshot = { ...nextSnapshot, history: [...nextSnapshot.history, ...generated] };
+          }
+          nextSnapshot = { ...nextSnapshot, updatedAt: new Date().toISOString() };
+          const updated = {
+            ...normalized,
+            digitalTwin: {
+              version: 1 as const,
+              snapshots: { ...(normalized.digitalTwin?.snapshots ?? {}), [snapshot.revisionId]: nextSnapshot },
+            },
+          };
+          const activity = withActivity(state, updated, "updated");
+          const anatomyDrafts = { ...state.anatomyDrafts };
+          delete anatomyDrafts[`${id}@${snapshot.revisionId}`];
+          saved = true;
+          return { projects: state.projects.map((item) => item.id === id ? activity.project : item), activity: activity.activity, anatomyDrafts };
+        });
+        return saved;
       },
       duplicateProject: (id) => {
         const current = get();
@@ -489,17 +620,17 @@ export const useProjectStore = create<ProjectStore>()(
     }),
     {
       name: "packasense:projects",
-      version: 2,
+      version: 3,
       skipHydration: true,
       storage: createJSONStorage(() => typeof window === "undefined" ? serverStorage : window.localStorage),
-      migrate: (persisted, version) => {
+      migrate: (persisted) => {
         const saved = persisted as Partial<ProjectStore> | undefined;
-        if (!saved || version >= 2) return saved ?? {};
+        if (!saved) return {};
         return {
           projects: Array.isArray(saved.projects) ? saved.projects.map(upgradeProject) : [],
           activity: Array.isArray(saved.activity) ? saved.activity : [],
-          creationDrafts: [],
-          preferences: saved.preferences,
+          creationDrafts: Array.isArray(saved.creationDrafts) ? saved.creationDrafts : [],
+          preferences: { ...defaultPreferences(), ...(saved.preferences ?? {}) },
         };
       },
       partialize: (state) => ({

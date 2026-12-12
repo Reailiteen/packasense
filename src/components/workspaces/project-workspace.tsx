@@ -5,25 +5,36 @@ import Link from "next/link";
 import { Check, CircleDot, FileText, Leaf, PackageCheck, ShieldCheck, Target } from "lucide-react";
 import { toast } from "sonner";
 import { EngineeringWorkspaceLayout } from "@/components/workspaces/engineering-workspace-layout";
+import { AnatomyStudio } from "@/components/anatomy/anatomy-studio";
 import { StatusBadge } from "@/components/projects/status-badge";
 import type {
   Component, LifecycleRecord, MaterialAssignment, Objective, Project, Risk, Simulation,
 } from "@/lib/project";
 import { latestRevision, resolveRevision } from "@/lib/project";
+import { resolveProjectAtTwinRevision } from "@/lib/digital-twin";
 import { findWorkspace, projectPath, type WorkspaceId } from "@/lib/workspaces";
 import { useProjectStore } from "@/lib/store";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ChevronDown, Plus, Eye, Box } from "lucide-react";
-import { AlternativesRecords, EmptyRecordState, EvidenceBadge, ValidationRecords } from "@/components/workspaces/engineering-records";
+import { AlternativesRecords, EmptyRecordState, EvidenceBadge } from "@/components/workspaces/engineering-records";
+import { ValidationWorkspace } from "@/components/workspaces/validation-workspace";
+import { RevisionComparison } from "@/components/workspaces/revision-comparison";
+import { buildDecisionBrief } from "@/lib/decision-brief";
 
 function EmptyWorkspace({ name, detail }: { name: string; detail: string }) {
   return <EmptyRecordState name={"No " + name.toLowerCase() + " recorded"} detail={detail} />;
 }
 
-function ProjectOverview({ project, objectives }: { project: Project; objectives: Objective[] }) {
+function ProjectOverview({ project, objectives, revisionId }: { project: Project; objectives: Objective[]; revisionId: Project["revisions"][number]["id"] }) {
+  const brief = buildDecisionBrief(project, revisionId);
   return (
     <div className="workspace-content-column">
+      <section className="panel decision-brief" aria-label="Decision brief">
+        <div><p className="eyebrow">Goal</p><p>{brief.goal}</p></div>
+        <div><p className="eyebrow">Open decision</p><p>{brief.decision}</p></div>
+        <div><p className="eyebrow">Next action</p><Link className="tool-btn" href={brief.href}>{brief.action}</Link><p className="subtle-copy">Evidence: {brief.evidence}</p></div>
+      </section>
       <section className="panel overview-preview-panel">
         <div className="preview-frame">
           <Image className="preview-large" src={project.preview.src} alt={project.preview.alt} width={1152} height={768} sizes="(max-width: 760px) 94vw, 67vw" style={{ objectPosition: project.preview.position }} priority />
@@ -121,7 +132,7 @@ function StructureOutliner({ project }: { project: Project }) {
   const nestedComponents = (parent: Component) => project.components.filter((component) => component.parentId === parent.id);
   return (
     <section className="panel outliner-panel">
-      <div className="panel-header"><h2 className="panel-heading">Package structure</h2><span className="badge">{project.components.length}</span></div>
+      <div className="panel-header"><h2 className="panel-heading">Package structure</h2><Link className="tool-btn" href={projectPath(project.id, "anatomy")}><Box size={12} /> Open in Anatomy</Link></div>
       <div className="panel-body">
         <div className="outliner-product"><PackageCheck size={14} /> {project.product.name}</div>
         {roots.length ? roots.map((component) => <OutlinerComponent key={component.id} component={component} nestedComponents={nestedComponents(component)} />) : <p className="subtle-copy">Add the first component to begin your package structure.</p>}
@@ -269,16 +280,23 @@ function workspaceRecords(project: Project, workspaceId: WorkspaceId) {
     case "sensors": return { main: <EmptyWorkspace name="sensor placements" detail="Sensor and measurement records appear here when instrumentation is planned for this package." /> };
     case "experience": return { main: <EmptyWorkspace name="experience maps" detail="Capture how people handle, open, and reuse or discard this package." /> };
     case "alternatives": return { main: <AlternativesRecords project={project} /> };
-    case "validation": return { main: <ValidationRecords project={project} /> };
+    case "validation": return { main: <ValidationWorkspace project={project} /> };
     case "overview": return { main: null };
     default: return { main: <EmptyWorkspace name="workspace records" detail="This project workspace is ready for packaging records." /> };
   }
 }
 
-export function ProjectWorkspace({ projectId, workspaceId }: { projectId: string; workspaceId: WorkspaceId }) {
+export function ProjectWorkspace({ projectId, workspaceId, query = {} }: { projectId: string; workspaceId: WorkspaceId; query?: { revision?: string; component?: string; base?: string } }) {
   const project = useProjectStore((state) => state.projects.find((item) => item.id === projectId));
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const revisions = useProjectStore((state) => state.preferences.revisionSelections);
+  useEffect(() => {
+    if (!query.revision) return;
+    const state = useProjectStore.getState();
+    const current = state.projects.find((item) => item.id === projectId);
+    const revision = current?.revisions.find((item) => item.id === query.revision);
+    if (revision && state.preferences.revisionSelections[projectId] !== revision.id) state.selectRevision(projectId, revision);
+  }, [projectId, query.revision]);
 
   if (!project) {
     return (
@@ -293,8 +311,12 @@ export function ProjectWorkspace({ projectId, workspaceId }: { projectId: string
 
   const workspace = findWorkspace(workspaceId);
   if (!workspace) return null;
-  const parts = workspaceRecords(project, workspaceId);
   const resolvedRevision = resolveRevision(project, revisions[project.id]);
+  if (workspaceId === "anatomy") return <AnatomyStudio key={`${project.id}@${resolvedRevision.id}@${query.component ?? ""}`} projectId={project.id} initialComponentId={query.component} />;
+  const resolvedProject = workspaceId === "structure" || workspaceId === "materials"
+    ? resolveProjectAtTwinRevision(project, resolvedRevision.id)
+    : project;
+  const parts = workspaceId === "validation" ? { main: <ValidationWorkspace key={`${project.id}@${resolvedRevision.id}@${query.component ?? ""}`} project={project} revisionId={resolvedRevision.id} componentId={query.component} /> } : workspaceId === "alternatives" ? { main: <RevisionComparison key={`${project.id}@${resolvedRevision.id}@${query.base ?? ""}@${query.component ?? ""}`} project={project} revisionId={resolvedRevision.id} baseId={query.base} componentId={query.component} /> } : workspaceRecords(resolvedProject, workspaceId);
   const overviewObjectives = project.objectives;
 
   if (workspaceId === "overview") {
@@ -324,7 +346,7 @@ export function ProjectWorkspace({ projectId, workspaceId }: { projectId: string
         toolbar={toolbar}
         inspector={<ProjectInspector project={project} />}
       >
-        <ProjectOverview project={project} objectives={overviewObjectives} />
+        <ProjectOverview project={project} objectives={overviewObjectives} revisionId={resolvedRevision.id} />
       </EngineeringWorkspaceLayout>
     );
   }

@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { CartonShowcase } from "@/components/showcase/carton-showcase";
 
 export default function HomePage() {
-  redirect("/projects");
+  return <CartonShowcase />;
 }

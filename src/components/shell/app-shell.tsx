@@ -95,6 +95,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", handleSearch);
   }, []);
 
+  if (pathname === "/") return <>{children}</>;
+
   return (
     <div className="app-shell">
       <header className="app-header">

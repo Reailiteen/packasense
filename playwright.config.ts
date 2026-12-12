@@ -3,6 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests",
   fullyParallel: false,
+  // Multiple software-rendered WebGL browsers can exhaust the available graphics contexts.
+  workers: 1,
   retries: 0,
   reporter: "list",
   outputDir: "./test-results",

@@ -15,9 +15,9 @@ const filters: ProjectFilter[] = ["all", "in-progress", "in-review", "completed"
 
 function GalleryWorkspaceLink() {
   return (
-    <Link className="tool-btn optional-header-action" href="/workspaces">
+    <><Link className="tool-btn" href="/">Explore carton case</Link><Link className="tool-btn optional-header-action" href="/workspaces">
       <SlidersHorizontal size={14} /> Workspaces
-    </Link>
+    </Link></>
   );
 }
 

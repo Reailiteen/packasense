@@ -1,0 +1,90 @@
+import { expect, test } from "@playwright/test";
+
+test("plans a check and retains recorded results after reload", async ({ page }) => {
+  await page.goto("/projects/glass-transport/validation");
+  await page.getByLabel("Check name").fill("Bottle removal trial");
+  await page.getByLabel("Method", { exact: true }).fill("Remove the front bottle.");
+  await page.getByLabel("Success criterion").fill("Bottle clears the carton within 30 seconds.");
+  await page.getByRole("button", { name: "Plan check" }).click();
+  const check = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Bottle removal trial" }) });
+  await expect(check.getByText("Planned", { exact: true })).toBeVisible();
+  await check.getByText("Record a result").click();
+  await check.getByLabel("Test date").fill("2026-12-01");
+  await check.getByLabel("Outcome").selectOption("inconclusive");
+  await check.getByLabel("Observation").fill("One attempt was interrupted.");
+  await check.getByLabel("Source reference").fill("Trial notes A");
+  await check.getByRole("button", { name: "Save result" }).click();
+  await expect(check.getByText("inconclusive", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(check.getByText("Trial notes A", { exact: false })).toBeVisible();
+});
+
+test("references an earlier result without presenting it as a result for the current design", async ({ page }) => {
+  await page.goto("/projects/glass-transport/validation");
+  await page.getByLabel("Check name").fill("Earlier trial");
+  await page.getByRole("combobox", { name: "Revision", exact: true }).selectOption({ label: "v1.0" });
+  await page.getByLabel("Method", { exact: true }).fill("Observe removal.");
+  await page.getByLabel("Success criterion").fill("Complete removal.");
+  await page.getByRole("button", { name: "Plan check" }).click();
+  const earlier = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Earlier trial" }) });
+  await earlier.getByText("Record a result").click();
+  await earlier.getByLabel("Test date").fill("2026-12-01");
+  await earlier.getByLabel("Observation").fill("Completed.");
+  await earlier.getByLabel("Source reference").fill("Trial notes");
+  await earlier.getByRole("button", { name: "Save result" }).click();
+  await page.getByLabel("Check name").fill("Another design trial");
+  await page.getByRole("combobox", { name: "Revision", exact: true }).selectOption({ label: "v1.1" });
+  await page.getByLabel("Method", { exact: true }).fill("Repeat removal.");
+  await page.getByLabel("Success criterion").fill("Complete removal.");
+  await page.getByRole("button", { name: "Plan check" }).click();
+  const current = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Another design trial" }) });
+  await current.getByLabel("Reference an earlier result").selectOption({ index: 1 });
+  await current.getByRole("button", { name: "Reference result" }).click();
+  await expect(current.getByText(/This evidence applies to the earlier design/)).toBeVisible();
+  await expect(current.getByText("Planned", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(current.getByText(/This evidence applies to the earlier design/)).toBeVisible();
+});
+
+test("a saved geometry edit requires retesting, but a visibility change does not", async ({ page }) => {
+  await page.goto("/projects/glass-transport/anatomy");
+  await page.getByRole("button", { name: "Create draft" }).click();
+  await page.goto("/projects/glass-transport/validation");
+  await page.getByLabel("Check name").fill("Divider test");
+  await page.getByRole("combobox", { name: "Scope" }).selectOption({ label: "3 × 2 bottle divider" });
+  await page.getByLabel("Method", { exact: true }).fill("Inspect the divider.");
+  await page.getByLabel("Success criterion").fill("No damage.");
+  await page.getByRole("button", { name: "Plan check" }).click();
+  const check = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Divider test" }) });
+  await check.getByText("Record a result").click();
+  await check.getByLabel("Test date").fill("2026-12-01");
+  await check.getByLabel("Observation").fill("No damage observed.");
+  await check.getByLabel("Source reference").fill("Test record");
+  await check.getByRole("button", { name: "Save result" }).click();
+  await page.goto("/projects/glass-transport/anatomy");
+  await page.getByRole("button", { name: "Hide Outer transit carton" }).click();
+  await page.goto("/projects/glass-transport/validation");
+  await expect(check.getByText("met", { exact: true })).toBeVisible();
+  await page.goto("/projects/glass-transport/anatomy");
+  await page.locator(".anatomy-tree-select").filter({ hasText: "3 × 2 bottle divider" }).click();
+  await page.getByRole("spinbutton", { name: "Finger cutout" }).fill("24");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await page.goto("/projects/glass-transport/validation");
+  await expect(check.getByText("Retest required", { exact: true })).toBeVisible();
+  await expect(check.getByText(/No damage observed/)).toBeVisible();
+});
+
+test("the Overview action opens its specific planned check", async ({ page }) => {
+  await page.goto("/projects/glass-transport/validation");
+  await page.getByLabel("Check name").fill("Inspect the divider");
+  await page.getByRole("combobox", { name: "Scope" }).selectOption({ label: "3 × 2 bottle divider" });
+  await page.getByLabel("Method", { exact: true }).fill("Inspect the divider.");
+  await page.getByLabel("Success criterion").fill("No damage.");
+  await page.getByRole("button", { name: "Plan check" }).click();
+  await page.goto("/projects/glass-transport/overview");
+  await page.getByRole("link", { name: "Run Inspect the divider" }).click();
+  await expect(page).toHaveURL(/\/validation\?.*#glass-transport%3Avalidation%3A/);
+  const card = page.locator("section.panel").filter({ has: page.getByRole("heading", { name: "Inspect the divider" }) });
+  await expect(card).toBeInViewport();
+  await expect(page.getByRole("combobox", { name: "Scope" })).toHaveValue("glass-transport:component:divider-grid");
+});
