@@ -182,7 +182,7 @@ test("inspects desktop, laptop, tablet, and phone views and reduced motion", asy
 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/");
-  await expect(page).toHaveURL("/projects");
+  await expect(page.getByRole("heading", { name: "See what a packaging change affects before you approve it." })).toBeVisible();
   await page.goto("/projects");
   await page.keyboard.press("Tab");
   const outline = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle);

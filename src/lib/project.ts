@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DigitalTwinProjectData } from "@/lib/digital-twin";
 
 export const projectStatuses = ["in-progress", "in-review", "completed", "draft", "archived"] as const;
 export type ProjectStatus = (typeof projectStatuses)[number];
@@ -127,6 +128,23 @@ export type Validation = Evidence<"validation"> & {
   revisionId: Revision["id"];
   requirementIds: Requirement["id"][];
   simulationIds: Simulation["id"][];
+  check?: {
+    componentId?: string;
+    method: string;
+    successCriterion: string;
+    results: ValidationResult[];
+    priorResults?: { checkId: EntityId<"validation">; resultId: string }[];
+  };
+};
+
+export type ValidationResult = {
+  id: string;
+  testedAt: string;
+  outcome: "met" | "did-not-meet" | "inconclusive";
+  observation: string;
+  sourceReference: string;
+  revisionId: Revision["id"];
+  testedInputs: string;
 };
 
 export type JourneyTransportation = "local-delivery" | "road-freight" | "air-freight" | "maritime-freight" | "facility-transfer" | "multiple" | "unknown";
@@ -266,6 +284,7 @@ export type Project = Omit<ProjectSetup, "product"> & ProjectRecords & {
   createdAt: string;
   updatedAt: string;
   revisions: [Revision, ...Revision[]];
+  digitalTwin?: DigitalTwinProjectData;
   activity: ProjectActivity[];
 };
 
@@ -450,6 +469,22 @@ function rebaseId<Kind extends string>(id: EntityId<Kind>, projectId: ProjectId)
   return (projectId + id.slice(id.indexOf(":"))) as EntityId<Kind>;
 }
 
+function rebaseProjectReferences<Value>(value: Value, fromProjectId: ProjectId, toProjectId: ProjectId): Value {
+  if (typeof value === "string") {
+    return (value.startsWith(fromProjectId + ":") ? toProjectId + value.slice(fromProjectId.length) : value) as Value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => rebaseProjectReferences(item, fromProjectId, toProjectId)) as Value;
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, nested]) => [
+      key.startsWith(fromProjectId + ":") ? toProjectId + key.slice(fromProjectId.length) : key,
+      rebaseProjectReferences(nested, fromProjectId, toProjectId),
+    ])) as Value;
+  }
+  return value;
+}
+
 export function cloneProject(source: Project, id: ProjectId): Project {
   const project = structuredClone(source);
   const scope = <Kind extends string>(recordId: EntityId<Kind>) => rebaseId(recordId, id);
@@ -509,11 +544,25 @@ export function cloneProject(source: Project, id: ProjectId): Project {
       revisionId: scope(record.revisionId),
       requirementIds: record.requirementIds.map(scope),
       simulationIds: record.simulationIds.map(scope),
+      check: record.check ? {
+        ...record.check,
+        componentId: record.check.componentId ? rebaseProjectReferences(record.check.componentId, source.id, id) : undefined,
+        priorResults: record.check.priorResults?.map((reference) => ({ ...reference, checkId: scope(reference.checkId) })),
+        results: record.check.results.map((result) => {
+          let testedInputs = result.testedInputs;
+          try { testedInputs = JSON.stringify(rebaseProjectReferences(JSON.parse(testedInputs), source.id, id)); } catch { /* Preserve unreadable historical evidence. */ }
+          return { ...result, revisionId: scope(result.revisionId), testedInputs };
+        }),
+      } : undefined,
     })),
     revisions: [entity(firstRevision), ...remainingRevisions.map(entity)],
     journey: project.journey.map(entity),
     assumptions: project.assumptions.map(entity),
     evidenceGaps: project.evidenceGaps.map(entity),
+    digitalTwin: project.digitalTwin ? (() => {
+      const twin = rebaseProjectReferences(project.digitalTwin, source.id, id);
+      return { ...twin, snapshots: Object.fromEntries(Object.entries(twin.snapshots).map(([revisionId, snapshot]) => [revisionId, { ...snapshot, projectId: id }])) };
+    })() : undefined,
     activity: [],
   };
 }

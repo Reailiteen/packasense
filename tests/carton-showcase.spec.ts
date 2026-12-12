@@ -1,0 +1,169 @@
+import { expect, test } from "@playwright/test";
+import { cartonCase, copyCartonCase } from "../src/lib/carton-case";
+import { dividerCutoutCenters, ensureTwinProjectData, validationInputs, validationNeedsRetest } from "../src/lib/digital-twin";
+
+test("case candidate preserves the original and carries planned checks", () => {
+  const { original, candidate } = cartonCase(32);
+  expect(original.migrationNote).toBeUndefined();
+  expect(candidate.migrationNote).toBeUndefined();
+  const originalDivider = original.components.find((item) => item.geometry.kind === "divider-grid")!;
+  const candidateDivider = candidate.components.find((item) => item.geometry.kind === "divider-grid")!;
+  expect(originalDivider.geometry).toMatchObject({ fingerCutoutMm: 0 });
+  expect(candidateDivider.geometry).toMatchObject({ fingerCutoutMm: 32 });
+  if (candidateDivider.geometry.kind !== "divider-grid") throw new Error("Missing divider");
+  expect(dividerCutoutCenters(candidateDivider.geometry, "width", 1)).toEqual([0]);
+  expect(dividerCutoutCenters(candidateDivider.geometry, "depth", 1)).toEqual([]);
+  expect(dividerCutoutCenters(candidateDivider.geometry, "depth", 2)).toEqual([]);
+  const legacy = { ...candidateDivider.geometry, fingerCutoutPattern: undefined };
+  expect(dividerCutoutCenters(legacy, "width", 1)).toHaveLength(3);
+  expect(dividerCutoutCenters(legacy, "depth", 1)).toHaveLength(2);
+  const copy = copyCartonCase(32, "independent-case");
+  expect(copy.validation.map((item) => item.status)).toEqual(["planned", "planned"]);
+  expect(copy.validation.every((item) => !item.check?.componentId)).toBe(true);
+  expect(copy.digitalTwin!.snapshots[copy.revisions[1].id].projectId).toBe(copy.id);
+  expect(copy.digitalTwin!.snapshots[copy.revisions[1].id].components.find((item) => item.geometry.kind === "divider-grid")?.geometry).toMatchObject({ fingerCutoutMm: 32 });
+  const saved = copy.digitalTwin!.snapshots[copy.revisions[1].id];
+  const transit = copy.validation[1];
+  const inputs = validationInputs(saved, copy, transit.requirementIds);
+  const bottle = saved.components.find((item) => item.geometry.kind === "bottle")!;
+  if (bottle.geometry.kind !== "bottle") throw new Error("Missing bottle");
+  bottle.geometry.diameterMm += 1;
+  expect(validationNeedsRetest(inputs, saved, copy, transit.requirementIds)).toBe(true);
+  copy.digitalTwin!.snapshots[copy.revisions[1].id].projectId = "glass-transport";
+  expect(ensureTwinProjectData(copy).digitalTwin!.snapshots[copy.revisions[1].id].projectId).toBe(copy.id);
+});
+
+test("a visitor can save a case and reopen it after reload", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "See what a packaging change affects before you approve it." })).toBeVisible();
+  await page.getByRole("button", { name: /Try the carton case/ }).click();
+  await page.getByRole("button", { name: /Try a change/ }).click();
+  await page.getByLabel("32 mm").check();
+  await page.getByRole("button", { name: /Compare the trade-off/ }).click();
+  await expect(page.getByText("0 mm → 32 mm")).toBeVisible();
+  await page.getByText(/linked findings need another look/).click();
+  await expect(page.getByText("Bottle removal may be difficult", { exact: true })).toBeVisible();
+  await expect(page.getByText(/demonstration fixture · reassessment needed/).first()).toBeVisible();
+  await page.getByRole("button", { name: /Decide what to test/ }).click();
+  await page.getByRole("button", { name: "Save as a project" }).click();
+  await expect(page).toHaveURL(/\/projects\/carton-case-[^/]+\/overview/);
+  await expect(page.getByRole("region", { name: "Decision brief" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Alternatives", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Compare saved revisions" })).toBeVisible();
+  await expect(page.getByText(/Historical component geometry was not available/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /3 × 2 bottle divider · geometry\.fingerCutoutMm/ })).toContainText("0 → 32");
+  await page.getByRole("link", { name: "Validation", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Bottle removal" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Transit restraint" })).toBeVisible();
+  await page.getByRole("link", { name: "Anatomy", exact: true }).click();
+  await page.locator(".anatomy-tree-select").filter({ hasText: "3 × 2 bottle divider" }).click();
+  await page.getByRole("spinbutton", { name: "Finger cutout" }).fill("24");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("button", { name: "Saved" })).toBeVisible();
+  await page.reload();
+  await page.locator(".anatomy-tree-select").filter({ hasText: "3 × 2 bottle divider" }).click();
+  await expect(page.getByRole("spinbutton", { name: "Finger cutout" })).toHaveValue("24");
+});
+
+test("the public case is independent of the sample and saves only one copy on repeated submission", async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await page.goto("/projects");
+  await page.getByRole("button", { name: "Actions for Six-bottle transit carton" }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("menuitem", { name: "Delete permanently" }).click();
+  await expect(page.getByRole("link", { name: "Six-bottle transit carton", exact: true })).toHaveCount(0);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Try the carton case/ }).click();
+  await page.getByRole("button", { name: /Decide what to test/ }).click();
+  await page.getByRole("button", { name: "Save as a project" }).evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(page).toHaveURL(/\/projects\/carton-case-[^/]+\/overview/);
+  const counts = await page.evaluate(() => {
+    const state = JSON.parse(localStorage.getItem("packasense:projects")!).state;
+    return { sample: state.projects.filter((item: { id: string }) => item.id === "glass-transport").length, copies: state.projects.filter((item: { id: string }) => item.id.startsWith("carton-case-")).length };
+  });
+  expect(counts).toEqual({ sample: 0, copies: 1 });
+});
+
+test("case controls remain available without WebGL and a failed save retains the choice", async ({ page }) => {
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Try the carton case/ }).click();
+  await page.getByRole("button", { name: /Try a change/ }).click();
+  await page.getByLabel("16 mm").check();
+  await page.getByRole("button", { name: /Compare the trade-off/ }).click();
+  await expect(page.getByText("0 mm → 16 mm")).toBeVisible();
+  await page.getByRole("button", { name: /Decide what to test/ }).click();
+  await page.evaluate(() => {
+    Storage.prototype.setItem = function () { throw new DOMException("Storage full", "QuotaExceededError"); };
+  });
+  await page.getByRole("button", { name: "Save as a project" }).click();
+  await expect(page.getByText(/Could not save to browser storage/)).toBeVisible();
+  await page.getByRole("button", { name: /Compare the trade-off/ }).click();
+  await expect(page.getByText("0 mm → 16 mm")).toBeVisible();
+});
+
+test("the case can be completed with a keyboard on a phone with reduced motion", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await page.goto("/");
+  async function tabTo(label: string) {
+    for (let index = 0; index < 35; index++) {
+      const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? "");
+      if (focused.startsWith(label)) return;
+      await page.keyboard.press("Tab");
+    }
+    throw new Error(`Could not reach ${label} using Tab`);
+  }
+  await tabTo("Try the carton case"); await page.keyboard.press("Enter");
+  await tabTo("Continue"); await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Try a change" })).toBeVisible();
+  await tabTo("Continue"); await page.keyboard.press("Enter");
+  await expect(page.getByText("0 mm → 24 mm")).toBeVisible();
+  await tabTo("Continue"); await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Decide what to test" })).toBeVisible();
+  await tabTo("Bottle removal"); await page.keyboard.press("Enter");
+  await expect(page.getByText(/Compare how long removal takes/)).toBeVisible();
+  await tabTo("Transit restraint"); await page.keyboard.press("Enter");
+  await expect(page.getByText(/Establish whether the changed divider/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
+  await tabTo("Save as a project"); await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/projects\/carton-case-[^/]+\/overview/);
+});
+
+test("keeps the illustrative findings label separate on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: /Try the carton case/ }).click();
+  await page.locator(".case-workspace").waitFor();
+  await page.getByRole("button", { name: /Compare the trade-off/ }).click();
+  const summary = page.locator(".case-check summary");
+  await expect(summary).toBeVisible();
+  const separation = await summary.evaluate((element) => {
+    const label = element.querySelector("span:first-child")!.getBoundingClientRect();
+    const status = element.querySelector("span:last-child")!.getBoundingClientRect();
+    return status.left - label.right;
+  });
+  expect(separation).toBeGreaterThanOrEqual(8);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

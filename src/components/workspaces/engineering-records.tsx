@@ -69,7 +69,7 @@ export function ValidationRecords({ project }: { project: Project }) {
       <div className="panel-header"><div><h2 className="panel-heading">Requirements and validation</h2><span className="panel-subheading">Verification evidence linked to project revisions.</span></div><span className="badge">{project.validation.length} results</span></div>
       <div className="panel-body validation-list">
         {project.validation.map((result) => (
-          <article className="validation-result" key={result.id}>
+          <article className="validation-result" key={result.id} id={result.id}>
             <span className="validation-icon"><PackageCheck size={15} /></span>
             <div className="validation-main">
               <h3>{result.name}</h3><p>{result.note}</p>

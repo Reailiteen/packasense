@@ -39,19 +39,19 @@ export function EngineeringWorkspaceLayout({
     <ResizablePanelGroup orientation="horizontal" className="engineering-panel-group">
       {outliner && (
         <>
-          <ResizablePanel defaultSize={inspector ? 19 : 24} minSize={16} maxSize={34} className="engineering-sidepane">
+          <ResizablePanel defaultSize={`${inspector ? 19 : 24}%`} minSize="16%" maxSize="34%" className="engineering-sidepane">
             {outliner}
           </ResizablePanel>
           <ResizableHandle withHandle aria-label="Resize project outliner" className="engineering-splitter" />
         </>
       )}
-      <ResizablePanel defaultSize={inspector ? (outliner ? 57 : 73) : (outliner ? 76 : 100)} minSize={45} className="engineering-mainpane">
+      <ResizablePanel defaultSize={`${inspector ? (outliner ? 57 : 73) : (outliner ? 76 : 100)}%`} minSize="45%" className="engineering-mainpane">
         <div className="engineering-main-content">{children}</div>
       </ResizablePanel>
       {inspector && (
         <>
           <ResizableHandle withHandle aria-label="Resize project inspector" className="engineering-splitter" />
-          <ResizablePanel defaultSize={outliner ? 24 : 27} minSize={17} maxSize={45} className="engineering-sidepane">
+          <ResizablePanel defaultSize={`${outliner ? 24 : 27}%`} minSize="17%" maxSize="45%" className="engineering-sidepane">
             {inspector}
           </ResizablePanel>
         </>
@@ -111,11 +111,11 @@ export function EngineeringWorkspaceLayout({
 
       {bottomPanel && (
         <ResizablePanelGroup orientation="vertical" className="engineering-bottom-group">
-          <ResizablePanel defaultSize={74} minSize={40} className="engineering-bottom-main">
+          <ResizablePanel defaultSize="74%" minSize="40%" className="engineering-bottom-main">
             <div className="engineering-main-content">{bottomPanel}</div>
           </ResizablePanel>
           <ResizableHandle withHandle aria-label="Resize workspace bottom panel" className="engineering-bottom-splitter" />
-          <ResizablePanel defaultSize={26} minSize={17} maxSize={45} className="engineering-bottom-detail">
+          <ResizablePanel defaultSize="26%" minSize="17%" maxSize="45%" className="engineering-bottom-detail">
             <div className="engineering-main-content">
               <section className="panel">
                 <div className="panel-header"><h2 className="panel-heading">Revision context</h2></div>

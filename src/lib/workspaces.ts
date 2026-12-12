@@ -1,10 +1,11 @@
 import {
-  Activity, Box, GitCompareArrows, Hand, Layers3, LayoutDashboard,
+  Activity, Box, Boxes, GitCompareArrows, Hand, Layers3, LayoutDashboard,
   ListChecks, Radio, Recycle, ShieldAlert, Stamp,
 } from "lucide-react";
 
 export const workspaces = [
   { id: "overview", title: "Overview", icon: LayoutDashboard, purpose: "Review project goals, the package brief, and recent changes." },
+  { id: "anatomy", title: "Anatomy", icon: Boxes, purpose: "Inspect and revise the physical packaging assembly in a shared digital twin." },
   { id: "structure", title: "Structure", icon: Box, purpose: "Inspect the components that make up the packaging assembly." },
   { id: "materials", title: "Materials", icon: Layers3, purpose: "Review the materials assigned to packaging components." },
   { id: "requirements", title: "Requirements", icon: ListChecks, purpose: "Define the requirements and constraints the package must meet." },
