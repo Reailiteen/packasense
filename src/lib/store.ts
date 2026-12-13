@@ -46,11 +46,10 @@ type ProjectStore = {
   creationDrafts: ProjectCreationDraft[];
   anatomyDrafts: Record<string, TwinSnapshot>;
   preferences: AppPreferences;
-  searchQuery: string;
   hydrated: boolean;
+  storageIssue: "unavailable" | "invalid" | "write" | null;
   rehydrate: () => Promise<void>;
   setHydrated: (value: boolean) => void;
-  setSearchQuery: (query: string) => void;
   setGalleryView: (view: "grid" | "list") => void;
   toggleRail: () => void;
   selectRevision: (projectId: ProjectId, revision: Revision) => void;
@@ -133,6 +132,191 @@ const serverStorage: StateStorage = {
   removeItem: () => undefined,
 };
 
+type PersistedProjectState = Pick<ProjectStore, "projects" | "activity" | "creationDrafts" | "preferences">;
+type MissingValue = typeof missingValue;
+const missingValue = Symbol("missing");
+
+class InvalidPersistedDataError extends Error {}
+
+let lastStoredState: unknown | MissingValue = missingValue;
+let storageIssue: ProjectStore["storageIssue"] = null;
+let skipNextStorageWrite = false;
+let suppressStorageWrites = false;
+let applyMergedState: ((state: PersistedProjectState) => void) | null = null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function equalPersistedValue(left: unknown | MissingValue, right: unknown | MissingValue): boolean {
+  if (left === missingValue || right === missingValue) return left === right;
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((item, index) => equalPersistedValue(item, right[index]));
+  }
+  if (isRecord(left) || isRecord(right)) {
+    if (!isRecord(left) || !isRecord(right)) return false;
+    const leftKeys = Object.keys(left).sort();
+    const rightKeys = Object.keys(right).sort();
+    return leftKeys.length === rightKeys.length
+      && leftKeys.every((key, index) => key === rightKeys[index]
+        && equalPersistedValue(left[key], right[key]));
+  }
+  return false;
+}
+
+// Persistence writes the full saved slice after every store update. Compare the stale
+// tab's state with its last read and merge it into the newest browser copy before writing.
+function mergePersistedValue(
+  base: unknown | MissingValue,
+  local: unknown | MissingValue,
+  remote: unknown | MissingValue,
+): unknown | MissingValue {
+  if (equalPersistedValue(local, base)) return remote;
+  if (equalPersistedValue(remote, base) || equalPersistedValue(local, remote)) return local;
+
+  if (isRecord(base) && isRecord(local) && isRecord(remote)) {
+    const merged: Record<string, unknown> = {};
+    const keys = new Set([...Object.keys(base), ...Object.keys(local), ...Object.keys(remote)]);
+    for (const key of keys) {
+      const value = mergePersistedValue(
+        Object.hasOwn(base, key) ? base[key] : missingValue,
+        Object.hasOwn(local, key) ? local[key] : missingValue,
+        Object.hasOwn(remote, key) ? remote[key] : missingValue,
+      );
+      if (value !== missingValue) merged[key] = value;
+    }
+    return merged;
+  }
+
+  const isEntityArray = (value: unknown | MissingValue): value is Array<Record<string, unknown>> | MissingValue =>
+    value === missingValue || (Array.isArray(value) && value.every((item) => isRecord(item) && typeof item.id === "string"));
+  if (isEntityArray(base) && isEntityArray(local) && isEntityArray(remote)) {
+    const byId = (items: Array<Record<string, unknown>> | MissingValue) => new Map(
+      items === missingValue ? [] : items.map((item) => [item.id as string, item] as const),
+    );
+    const baseItems = byId(base);
+    const localItems = byId(local);
+    const remoteItems = byId(remote);
+    const ids = [...new Set([...remoteItems.keys(), ...localItems.keys(), ...baseItems.keys()])];
+    const merged: Record<string, unknown>[] = [];
+    for (const id of ids) {
+      const baseItem = baseItems.get(id);
+      const localItem = localItems.get(id);
+      const remoteItem = remoteItems.get(id);
+      if (baseItem && !localItem) {
+        if (remoteItem && !equalPersistedValue(remoteItem, baseItem)) merged.push(remoteItem);
+        continue;
+      }
+      if (baseItem && !remoteItem) {
+        if (localItem && !equalPersistedValue(localItem, baseItem)) merged.push(localItem);
+        continue;
+      }
+      const item = mergePersistedValue(
+        baseItem ?? missingValue,
+        localItem ?? missingValue,
+        remoteItem ?? missingValue,
+      );
+      if (item !== missingValue && isRecord(item)) merged.push(item);
+    }
+    return merged;
+  }
+
+  return local;
+}
+
+function persistedEnvelopeState(raw: string): Record<string, unknown> {
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(raw);
+  } catch {
+    storageIssue = "invalid";
+    skipNextStorageWrite = true;
+    throw new InvalidPersistedDataError("Saved project data is not valid JSON.");
+  }
+  if (!isRecord(envelope) || !isRecord(envelope.state)) {
+    storageIssue = "invalid";
+    skipNextStorageWrite = true;
+    throw new InvalidPersistedDataError("Saved project data has an invalid format.");
+  }
+  return envelope.state;
+}
+
+const projectStorage: StateStorage = {
+  getItem: (name) => {
+    let raw: string | null;
+    try {
+      raw = window.localStorage.getItem(name);
+    } catch (error) {
+      storageIssue = "unavailable";
+      skipNextStorageWrite = true;
+      throw error;
+    }
+    if (raw === null) {
+      lastStoredState = missingValue;
+      storageIssue = null;
+      skipNextStorageWrite = false;
+      return null;
+    }
+    try {
+      lastStoredState = persistedEnvelopeState(raw);
+      storageIssue = null;
+      skipNextStorageWrite = false;
+      return raw;
+    } catch (error) {
+      storageIssue = "invalid";
+      skipNextStorageWrite = true;
+      throw error;
+    }
+  },
+  setItem: (name, value) => {
+    if (suppressStorageWrites) return;
+    if (skipNextStorageWrite) {
+      skipNextStorageWrite = false;
+      return;
+    }
+    if (storageIssue && storageIssue !== "write") {
+      throw new Error("Saved project data could not be read. Retry before saving changes.");
+    }
+    try {
+      const localEnvelope = JSON.parse(value) as { state?: unknown; [key: string]: unknown };
+      if (!isRecord(localEnvelope.state)) throw new Error("Project state could not be saved.");
+      const localState = localEnvelope.state;
+      const remoteRaw = window.localStorage.getItem(name);
+      const remoteState = remoteRaw === null
+        ? (lastStoredState === missingValue ? missingValue : lastStoredState)
+        : persistedEnvelopeState(remoteRaw);
+      const merged = mergePersistedValue(lastStoredState, localState, remoteState);
+      if (!isRecord(merged)) throw new Error("Project state could not be merged.");
+      const serialized = JSON.stringify({ ...localEnvelope, state: merged });
+      window.localStorage.setItem(name, serialized);
+      lastStoredState = merged;
+      storageIssue = null;
+
+      if (!equalPersistedValue(merged, localState) && applyMergedState) {
+        const synchronized: PersistedProjectState = {
+          projects: Array.isArray(merged.projects) ? merged.projects.map((project) => upgradeProject(project as Project)) : [],
+          activity: Array.isArray(merged.activity) ? merged.activity as ProjectActivity[] : [],
+          creationDrafts: Array.isArray(merged.creationDrafts) ? merged.creationDrafts as ProjectCreationDraft[] : [],
+          preferences: { ...defaultPreferences(), ...(isRecord(merged.preferences) ? merged.preferences as Partial<AppPreferences> : {}) },
+        };
+        suppressStorageWrites = true;
+        try { applyMergedState(synchronized); } finally { suppressStorageWrites = false; }
+      }
+    } catch (error) {
+      storageIssue = error instanceof InvalidPersistedDataError ? "invalid" : "write";
+      throw error;
+    }
+  },
+  removeItem: (name) => {
+    window.localStorage.removeItem(name);
+    lastStoredState = missingValue;
+    storageIssue = null;
+  },
+};
+
 function initialState() {
   return {
     projects: seededProjects.map((project) => upgradeProject(structuredClone(project))),
@@ -140,8 +324,8 @@ function initialState() {
     creationDrafts: [],
     anatomyDrafts: {},
     preferences: defaultPreferences(),
-    searchQuery: "",
     hydrated: false,
+    storageIssue: null as ProjectStore["storageIssue"],
   };
 }
 
@@ -257,17 +441,14 @@ export const useProjectStore = create<ProjectStore>()(
       ...initialState(),
       setHydrated: (value) => set({ hydrated: value }),
       rehydrate: async () => {
-        if (useProjectStore.persist.hasHydrated()) {
-          set({ hydrated: true });
-          return;
-        }
         try {
           await useProjectStore.persist.rehydrate();
+        } catch {
+          // The recovery notice exposes retry and backup options without discarding stored bytes.
         } finally {
-          set({ hydrated: true });
+          set({ hydrated: true, storageIssue });
         }
       },
-      setSearchQuery: (query) => set({ searchQuery: query }),
       setGalleryView: (view) => set((state) => ({ preferences: { ...state.preferences, galleryView: view } })),
       toggleRail: () => set((state) => ({ preferences: { ...state.preferences, railCollapsed: !state.preferences.railCollapsed } })),
       saveCartonCase: (cutoutMm) => {
@@ -622,7 +803,7 @@ export const useProjectStore = create<ProjectStore>()(
       name: "packasense:projects",
       version: 3,
       skipHydration: true,
-      storage: createJSONStorage(() => typeof window === "undefined" ? serverStorage : window.localStorage),
+      storage: createJSONStorage(() => typeof window === "undefined" ? serverStorage : projectStorage),
       migrate: (persisted) => {
         const saved = persisted as Partial<ProjectStore> | undefined;
         if (!saved) return {};
@@ -655,9 +836,19 @@ export const useProjectStore = create<ProjectStore>()(
         };
       },
       onRehydrateStorage: () => (state, error) => {
-        if (error) console.error("PackaSense could not restore locally saved projects.", error);
+        if (error) storageIssue ??= "unavailable";
         state?.setHydrated(true);
       },
     },
   ),
 );
+
+applyMergedState = (state) => {
+  useProjectStore.setState((current) => ({
+    ...current,
+    projects: state.projects,
+    activity: state.activity,
+    creationDrafts: state.creationDrafts,
+    preferences: state.preferences,
+  }));
+};

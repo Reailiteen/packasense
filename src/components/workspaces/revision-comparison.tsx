@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { DigitalTwinCanvas, type SharedCamera } from "@/components/anatomy/digital-twin-canvas";
 import { AlternativesRecords } from "@/components/workspaces/engineering-records";
 import { compareTwinSnapshots, componentDimensions, resolveTwinSnapshot, snapshotGeometricChecks, type TwinSnapshot } from "@/lib/digital-twin";
@@ -9,8 +10,26 @@ import type { Project } from "@/lib/project";
 import { useProjectStore } from "@/lib/store";
 import { projectPath } from "@/lib/workspaces";
 import { isOpenValidation, validationDisplayStatus } from "@/lib/validation-status";
+import { subscribeWebGLSupport, supportsWebGL2 } from "@/lib/webgl";
 
 const showValue = (value: unknown) => value === undefined ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
+const fieldLabels: Record<string, string> = { "geometry.fingerCutoutMm": "Finger cutout" };
+
+function changeFieldLabel(field: string) {
+  if (fieldLabels[field]) return { label: fieldLabels[field], unit: "mm" };
+  const key = field.split(".").at(-1) ?? field;
+  const millimeters = /Mm$/i.test(key);
+  const words = key.replace(/Mm$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+  return {
+    label: words.charAt(0).toUpperCase() + words.slice(1),
+    unit: millimeters ? "mm" : "",
+  };
+}
+
+function showChangeValue(value: unknown, unit: string) {
+  const displayed = showValue(value);
+  return unit && displayed !== "—" ? displayed + " " + unit : displayed;
+}
 
 function commonExtent(...snapshots: TwinSnapshot[]) {
   return Math.max(0.32, ...snapshots.flatMap((snapshot) => snapshot.components.filter((item) => item.visible && item.geometry.kind !== "group").map((item) => {
@@ -32,6 +51,7 @@ export function RevisionComparison({ project, revisionId, baseId, componentId }:
   const [mobile, setMobile] = useState(false);
   const [side, setSide] = useState<"original" | "candidate">("candidate");
   const [pose, setPose] = useState<SharedCamera | null>(null);
+  const webgl2 = useSyncExternalStore(subscribeWebGLSupport, supportsWebGL2, () => false);
   const setCamera = useCallback((next: SharedCamera) => setPose(next), []);
   const drafts = useProjectStore((state) => state.anatomyDrafts);
   const original = originalId ? resolveTwinSnapshot(project, originalId) : undefined;
@@ -51,7 +71,10 @@ export function RevisionComparison({ project, revisionId, baseId, componentId }:
 
   const view = (snapshot: TwinSnapshot, id: "original" | "candidate") => <div className="comparison-view" key={id}>
     <div className="comparison-view-title"><strong>{id === "original" ? "Original" : "Candidate"} · {project.revisions.find((item) => item.id === snapshot.revisionId)?.label}</strong>{snapshot.migrationNote && <span>{snapshot.migrationNote}</span>}</div>
-    <div className="comparison-canvas"><DigitalTwinCanvas snapshot={snapshot} selectedId={validSelectedId} setSelectedId={setSelectedId} viewMode="assembly" explosion={0} explosionKind="assembly" section={{ axis: "x", positionMm: 0, reverse: false }} projection="perspective" cameraCommand={{ serial: 0, kind: "isometric" }} layers={["structure"]} primaryLayer="structure" analysisOpacity={1} xrayOpacity={{ shell: 0.3, product: 0.6, protection: 0.5 }} showLabels={false} showDimensions={false} flapsOpen showGrid={false} wireframe={false} isolatedId={null} measureMode={false} measurementSnap="surface" snapToGrid={false} pendingMeasurePoint={null} measurements={[]} canEdit={false} onMeasurePoint={() => {}} onMoveComponent={() => {}} onSelectFinding={() => {}} fullscreen={false} commonExtent={extent} cameraSync={{ id, pose, onChange: setCamera }} /></div>
+    <div className="comparison-canvas">{webgl2
+      ? <DigitalTwinCanvas snapshot={snapshot} selectedId={validSelectedId} setSelectedId={setSelectedId} viewMode="assembly" explosion={0} explosionKind="assembly" section={{ axis: "x", positionMm: 0, reverse: false }} projection="perspective" cameraCommand={{ serial: 0, kind: "isometric" }} layers={["structure"]} primaryLayer="structure" analysisOpacity={1} xrayOpacity={{ shell: 0.3, product: 0.6, protection: 0.5 }} showLabels={false} showDimensions={false} flapsOpen showGrid={false} wireframe={false} isolatedId={null} measureMode={false} measurementSnap="surface" snapToGrid={false} pendingMeasurePoint={null} measurements={[]} canEdit={false} onMeasurePoint={() => {}} onMoveComponent={() => {}} onSelectFinding={() => {}} fullscreen={false} commonExtent={extent} cameraSync={{ id, pose, onChange: setCamera }} />
+      : <div className="comparison-no-webgl" role="status"><Image src="/images/bottle-carton.webp" alt="Six-bottle carton preview" fill sizes="(max-width: 760px) 100vw, 50vw" /><p>3D comparison needs WebGL 2. Revision selectors, design changes, and findings remain available.</p></div>}
+    </div>
   </div>;
 
   return <div className="workspace-content-column">
@@ -63,7 +86,7 @@ export function RevisionComparison({ project, revisionId, baseId, componentId }:
           {(drafts[`${project.id}@${originalId}`] || drafts[`${project.id}@${candidateId}`]) && <p role="status"><strong>Save edits to include them.</strong> This comparison uses saved snapshots.</p>}
           {mobile && <div className="comparison-toggle" role="group" aria-label="Comparison view"><button type="button" className="tool-btn" aria-pressed={side === "original"} onClick={() => setSide("original")}>Original</button><button type="button" className="tool-btn" aria-pressed={side === "candidate"} onClick={() => setSide("candidate")}>Candidate</button></div>}
           <div className="comparison-views">{original && (!mobile || side === "original") && view(original, "original")}{(!mobile || side === "candidate") && view(candidate, "candidate")}</div>
-          <h3>Design changes</h3>{changes.length ? <div className="comparison-changes">{changes.map((change, index) => <button type="button" className="comparison-change" aria-pressed={validSelectedId === change.componentId} key={`${change.componentId}-${change.field}-${index}`} onClick={() => setSelectedId(change.componentId)}><strong>{change.componentName} · {change.kind === "changed" ? change.field : change.kind}</strong><span>{showValue(change.before)} → {showValue(change.after)}</span></button>)}</div> : <p>No design differences found.</p>}
+          <h3>Design changes</h3>{changes.length ? <div className="comparison-changes">{changes.map((change, index) => { const field = changeFieldLabel(change.field); return <button type="button" className="comparison-change" aria-pressed={validSelectedId === change.componentId} key={`${change.componentId}-${change.field}-${index}`} onClick={() => setSelectedId(change.componentId)}><strong>{change.componentName} · {change.kind === "changed" ? field.label : change.kind}</strong><span>{showChangeValue(change.before, field.unit)} → {showChangeValue(change.after, field.unit)}</span></button>; })}</div> : <p>No design differences found.</p>}
           <h3>Affected findings</h3>{[original, candidate].filter((item): item is TwinSnapshot => !!item).flatMap((snapshot) => snapshot.findings.filter((finding) => finding.componentIds.some((id) => changedIds.has(id))).map((finding) => <p key={`${snapshot.revisionId}-${finding.id}`}><strong>{finding.title}</strong> · {project.revisions.find((item) => item.id === snapshot.revisionId)?.label} · {finding.origin.replaceAll("-", " ")} · {finding.status.replaceAll("-", " ")}</p>))}
           <h3>Approximate model checks</h3>{[original, candidate].filter((item): item is TwinSnapshot => !!item).flatMap((snapshot) => snapshotGeometricChecks(snapshot).map((check) => <p key={`${snapshot.revisionId}-${check.id}`}>{project.revisions.find((item) => item.id === snapshot.revisionId)?.label} · {check.message}</p>))}
           <h3>Open tests</h3>{openChecks.length ? openChecks.map((check) => <p key={check.id}><Link href={`${projectPath(project.id, "validation")}?revision=${encodeURIComponent(check.revisionId)}${check.check?.componentId ? `&component=${encodeURIComponent(check.check.componentId)}` : ""}#${encodeURIComponent(check.id)}`}>{check.name}</Link> · {project.revisions.find((item) => item.id === check.revisionId)?.label} · {check.source} · {validationDisplayStatus(project, check).replaceAll("-", " ")}</p>) : <p>No open tests for these revisions.</p>}

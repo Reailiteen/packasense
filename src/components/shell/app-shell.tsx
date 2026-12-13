@@ -65,6 +65,48 @@ function HeaderProjectBar({ project }: { project: Project }) {
   );
 }
 
+function StorageRecoveryNotice() {
+  const issue = useProjectStore((state) => state.storageIssue);
+  const rehydrate = useProjectStore((state) => state.rehydrate);
+  const [backupMessage, setBackupMessage] = useState("");
+  if (!issue) return null;
+
+  const downloadBackup = () => {
+    try {
+      const raw = window.localStorage.getItem("packasense:projects");
+      if (raw === null) {
+        setBackupMessage("There is no saved project data to download.");
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([raw], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "packasense-projects-backup.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      setBackupMessage("Backup downloaded.");
+    } catch {
+      setBackupMessage("Browser storage is still unavailable. Keep this tab open and retry after restoring access.");
+    }
+  };
+
+  return (
+    <div className="storage-recovery" role="alert">
+      <div>
+        <strong>PackaSense could not read your saved projects.</strong>
+        <p>{issue === "invalid"
+          ? "The saved data format is unreadable. It has not been overwritten; download a backup before restoring it."
+          : "Browser storage may be temporarily unavailable. Your existing data has not been overwritten; restore access and retry."}</p>
+        {backupMessage && <span role="status">{backupMessage}</span>}
+      </div>
+      <div className="storage-recovery-actions">
+        <button type="button" className="tool-btn" onClick={() => { setBackupMessage(""); void rehydrate(); }}>Retry</button>
+        <button type="button" className="tool-btn" onClick={downloadBackup}>Download backup</button>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -140,6 +182,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="shell-body">
         <Sidebar projects={projects} activeProject={project} />
         <main className="workspace-scroll" id="main-content">
+          <StorageRecoveryNotice />
           {hydrated ? children : <div className="page-not-found" aria-label="Loading projects"><p className="subtle-copy">Opening your projects…</p></div>}
         </main>
       </div>
