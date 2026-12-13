@@ -575,7 +575,7 @@ function SceneContents(props: DigitalTwinCanvasProps) {
           snapToGrid={snapToGrid}
           wireframe={wireframe}
           clippingPlane={clippingPlane}
-          showLabel={showLabels || selectedId === item.id}
+          showLabel={showLabels}
           flapsOpen={flapsOpen}
           onPointTest={onPointTest}
         />

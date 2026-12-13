@@ -34,6 +34,8 @@ test("case candidate preserves the original and carries planned checks", () => {
 });
 
 test("a visitor can save a case and reopen it after reload", async ({ page }) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "See what a packaging change affects before you approve it." })).toBeVisible();
   await page.getByRole("button", { name: /Try the carton case/ }).click();
@@ -65,6 +67,7 @@ test("a visitor can save a case and reopen it after reload", async ({ page }) =>
   await page.reload();
   await page.locator(".anatomy-tree-select").filter({ hasText: "3 × 2 bottle divider" }).click();
   await expect(page.getByRole("spinbutton", { name: "Finger cutout" })).toHaveValue("24");
+  expect(browserErrors).toEqual([]);
 });
 
 test("the public case is independent of the sample and saves only one copy on repeated submission", async ({ page }) => {
@@ -166,4 +169,10 @@ test("keeps the illustrative findings label separate on a phone", async ({ page 
   });
   expect(separation).toBeGreaterThanOrEqual(8);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const footerLayout = await page.locator(".showcase-footer").evaluate((footer) => {
+    const label = footer.querySelector("span")!.getBoundingClientRect();
+    const link = footer.querySelector("a")!.getBoundingClientRect();
+    return { labelBottom: label.bottom, linkTop: link.top };
+  });
+  expect(footerLayout.linkTop).toBeGreaterThanOrEqual(footerLayout.labelBottom);
 });

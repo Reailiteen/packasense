@@ -275,7 +275,7 @@ button:focus:not(:focus-visible), a:focus:not(:focus-visible) { outline:none }
 .case-navigation button { border:0;background:transparent;color:#245238;font-weight:700;font-size:13px;cursor:pointer }
 .case-navigation button:last-child { margin-left:auto }
 .showcase-footer { display:flex;justify-content:space-between;border-top:1px solid #c4cec1;padding:25px 0 35px;font-size:10px;letter-spacing:.1em;color:#708075 }
-@media (max-width:800px) { .showcase-header { height:64px } .showcase-hero { grid-template-columns:1fr;gap:32px;padding:42px 0 55px } .showcase-image { min-height:390px } .case-heading { align-items:start;flex-direction:column } .case-workspace { grid-template-columns:1fr } .case-viewport { min-height:330px } .case-steps { grid-template-columns:repeat(2,1fr) } .case-panel { min-height:350px;padding:24px } }
+@media (max-width:800px) { .showcase-header { height:64px } .showcase-hero { grid-template-columns:1fr;gap:32px;padding:42px 0 55px } .showcase-image { min-height:390px } .case-heading { align-items:start;flex-direction:column } .case-workspace { grid-template-columns:1fr } .case-viewport { min-height:330px } .case-steps { grid-template-columns:repeat(2,1fr) } .case-panel { min-height:350px;padding:24px } .showcase-footer { align-items:flex-start;flex-direction:column;gap:12px } }
 @media (prefers-reduced-motion:reduce) { .showcase *, .showcase *::before, .showcase *::after { scroll-behavior:auto !important;transition:none !important;animation:none !important } }
 @media (max-width:760px) { .decision-brief { grid-template-columns:1fr } }
 @media (max-width:760px) { .comparison-views { grid-template-columns:1fr } .comparison-canvas { height:270px } }
