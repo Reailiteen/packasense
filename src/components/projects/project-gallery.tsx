@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Clock3, Grid2X2, List, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import { ProjectActions } from "@/components/projects/project-actions";
@@ -21,14 +21,14 @@ function GalleryWorkspaceLink() {
   );
 }
 
-function EmptyGallery({ filter, query }: { filter: ProjectFilter; query: string }) {
+function EmptyGallery({ filter, query, onClearSearch }: { filter: ProjectFilter; query: string; onClearSearch: () => void }) {
   if (query.trim()) {
     return (
       <section className="panel gallery-empty">
         <Search size={19} className="empty-record-icon" />
         <h2 className="gallery-empty-title">No matching projects</h2>
         <p className="gallery-empty-copy">Try a different search, clear the current search, or choose another project status.</p>
-        <ClearSearchButton />
+        <button className="secondary-btn" type="button" onClick={onClearSearch}>Clear search</button>
       </section>
     );
   }
@@ -55,31 +55,19 @@ function EmptyGallery({ filter, query }: { filter: ProjectFilter; query: string 
   );
 }
 
-function ClearSearchButton() {
-  const setSearch = useProjectStore((state) => state.setSearchQuery);
-  const router = useRouter();
-  return <button className="secondary-btn" onClick={() => { setSearch(""); router.replace("/projects"); }}>Clear search</button>;
-}
-
 export function ProjectGallery() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const projects = useProjectStore((state) => state.projects);
-  const query = useProjectStore((state) => state.searchQuery);
-  const setQuery = useProjectStore((state) => state.setSearchQuery);
   const view = useProjectStore((state) => state.preferences.galleryView);
   const setView = useProjectStore((state) => state.setGalleryView);
   const [filter, setFilter] = useState<ProjectFilter>("all");
   const [sort, setSort] = useState<ProjectSort>("modified");
+  const [query, setQuery] = useState(() => searchParams.get("search") ?? "");
   const archivedProjects = projects.some((project) => project.status === "archived");
   const counts = useMemo(() => getStatusCounts(projects), [projects]);
   const displayed = useMemo(() => galleryProjects(projects, filter, query, sort), [projects, filter, query, sort]);
   const showTemplates = filter === "all" && !query.trim() && displayed.length > 0;
-
-  useEffect(() => {
-    const initial = searchParams.get("search");
-    if (initial) setQuery(initial);
-  }, [searchParams, setQuery]);
 
   const changeFilter = (nextFilter: ProjectFilter) => {
     setFilter(nextFilter);
@@ -166,7 +154,7 @@ export function ProjectGallery() {
           </div>
         </section>
 
-        {displayed.length === 0 ? <EmptyGallery filter={filter} query={query} /> : (
+        {displayed.length === 0 ? <EmptyGallery filter={filter} query={query} onClearSearch={clearQuery} /> : (
           view === "grid" ? (
             <section className="project-grid" aria-label="Projects">
               {displayed.map((project) => (

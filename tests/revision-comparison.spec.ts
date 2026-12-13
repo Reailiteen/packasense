@@ -64,7 +64,7 @@ test("renders a bottle with its own geometry and material when it differs from i
   await page.goto("/projects/glass-transport/alternatives");
   const canvases = page.locator(".comparison-canvas canvas");
   await expect(canvases).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "Amber bottle 02 · geometry.diameterMm 66 → 101" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Amber bottle 02 · Diameter 66 mm → 101 mm" })).toBeVisible();
   await page.waitForTimeout(1000);
   const original = await canvases.nth(0).screenshot();
   const changed = await canvases.nth(1).screenshot();
@@ -110,6 +110,38 @@ test("offers one switchable comparison view on a phone", async ({ page }) => {
   await expect(page.locator(".comparison-canvas canvas")).toHaveCount(1);
   await page.getByRole("button", { name: "Original", exact: true }).click();
   await expect(page.locator(".comparison-view-title strong")).toContainText("Original");
+});
+
+test("comparison remains usable without WebGL", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+      return Reflect.apply(getContext, this, [type, ...args]);
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  await page.goto("/projects/glass-transport/alternatives");
+  await expect(page.getByText(/3D comparison needs WebGL 2/)).toHaveCount(2);
+  await expect(page.locator(".comparison-canvas canvas")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Original" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Design changes" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("the active project sidebar does not clip its heading on a short desktop viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/projects/glass-transport/overview");
+  const projectSection = page.locator(".rail-project");
+  await expect(projectSection).toBeVisible();
+  const dimensions = await projectSection.evaluate((element) => ({
+    client: element.clientHeight,
+    content: element.scrollHeight,
+  }));
+  expect(dimensions.client).toBeGreaterThanOrEqual(dimensions.content);
+  await expect(page.getByText("Current project", { exact: true })).toBeVisible();
+  await expect(page.getByText("Design workspaces", { exact: true })).toBeVisible();
 });
 
 test("keeps the camera aligned when switching revisions on a phone", async ({ page }) => {
